@@ -1,0 +1,13 @@
+[package]
+name = "dvf-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dvf-model = { path = "../dvf-model" }
+dvf-media = { path = "../dvf-media" }
+dvf-logic = { path = "../dvf-logic" }
+dvf-core = { path = "../dvf-core" }
+dvf-cut = { path = "../dvf-cut" }
+serde_json = "1"

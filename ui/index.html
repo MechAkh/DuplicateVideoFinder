@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duplicate Video Finder</title>
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="side" aria-label="Scan setup">
+    <div class="brand">
+      <img src="assets/icon.svg" width="28" height="28" alt="">
+      <div><div class="brand-name">Duplicate Video Finder</div><div class="brand-ver" id="app-version"></div></div>
+    </div>
+
+    <fieldset class="side-body" id="side-body">
+      <section class="sec" aria-labelledby="folders-h">
+        <div class="sec-head"><h2 id="folders-h">Folders</h2><span class="sec-count" id="folder-count"></span></div>
+        <div class="folders" id="folder-list" role="listbox" tabindex="0" aria-labelledby="folders-h"></div>
+        <div class="row">
+          <button class="btn" type="button" id="add-folders"><span class="btn-ico" data-icon="plus"></span>Add folders</button>
+          <button class="btn quiet" type="button" id="remove-folder" disabled>Remove</button>
+        </div>
+      </section>
+
+      <section class="sec" aria-labelledby="options-h">
+        <div class="sec-head"><h2 id="options-h">Options</h2></div>
+        <label class="check"><input type="checkbox" id="opt-recursive"><span>Include subfolders</span></label>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="opt-cache"><span>Use cache</span></label>
+          <span class="cache-stats" id="cache-stats"></span>
+          <button class="link-btn" type="button" id="clear-cache">Clear</button>
+        </div>
+        <label class="check switch"><input type="checkbox" role="switch" id="opt-cut"><span>Find cut copies (slower)</span></label>
+        <p class="hint" id="cut-hint">Also matches copies with the start or the end cut off, using the soundtrack.</p>
+        <div class="slider-field">
+          <div class="row"><label for="opt-threshold">Min match</label><output id="threshold-out" for="opt-threshold"></output></div>
+          <input type="range" id="opt-threshold" min="60" max="100" step="1" aria-describedby="threshold-hint">
+          <div class="row hint" id="threshold-hint"><span>60% looser</span><span>stricter 100%</span></div>
+        </div>
+      </section>
+    </fieldset>
+
+    <div class="side-foot">
+      <div class="seg" role="radiogroup" aria-label="Theme">
+        <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+        <label><input type="radio" name="theme" value="light"><span>Light</span></label>
+        <label><input type="radio" name="theme" value="system"><span>System</span></label>
+      </div>
+      <div class="ffmpeg-line" id="ffmpeg-line"></div>
+      <button class="btn primary big" type="button" id="scan-btn">Scan</button>
+    </div>
+  </aside>
+
+  <main class="main" id="main">
+    <div id="banner"></div>
+    <div class="toolbar" id="toolbar" hidden>
+      <div class="summary" id="summary" aria-live="polite"></div>
+      <div class="toolbar-right">
+        <label class="search">
+          <span class="search-ico" data-icon="search"></span>
+          <input type="search" id="filter" placeholder="Filter by path" aria-label="Filter groups by path" spellcheck="false" autocomplete="off">
+        </label>
+        <label class="select-wrap"><span class="sr">Sort</span>
+          <select id="sort" aria-label="Sort groups">
+            <option value="space">Most space</option>
+            <option value="files">Most files</option>
+            <option value="match">Lowest match</option>
+            <option value="path">Path</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="actionbar" id="actionbar" hidden>
+      <label class="select-wrap"><span class="ab-label">Delete files with</span>
+        <select id="criterion" aria-label="Auto-select: delete files with"></select>
+      </label>
+      <button class="btn" type="button" id="apply-auto">Apply</button>
+      <span class="ab-sep"></span>
+      <button class="btn quiet" type="button" id="select-all">Select all</button>
+      <button class="btn quiet" type="button" id="clear-sel">Clear</button>
+      <span class="ab-fill"></span>
+      <span class="sel-summary" id="sel-summary" aria-live="polite"></span>
+      <button class="btn" type="button" id="undo-btn" disabled><span class="btn-ico" data-icon="undo"></span>Undo</button>
+      <button class="btn danger" type="button" id="delete-btn" disabled><span class="btn-ico" data-icon="trash"></span><span id="delete-label">Delete</span></button>
+    </div>
+    <div class="stage" id="stage">
+      <div class="glist" id="glist" tabindex="0" aria-label="Duplicate groups" hidden></div>
+      <div class="panel-host" id="panel"></div>
+    </div>
+  </main>
+</div>
+<div class="drop-veil" id="drop-veil" hidden><div><span data-icon="drop" class="veil-ico"></span>Drop to add these folders</div></div>
+</body>
+</html>

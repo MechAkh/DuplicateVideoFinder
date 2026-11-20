@@ -1,0 +1,24 @@
+[package]
+name = "dvf-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dvf-model = { path = "../dvf-model" }
+dvf-media = { path = "../dvf-media" }
+dvf-logic = { path = "../dvf-logic" }
+blake3 = "1.8"
+log = "0.4"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde_json = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_WindowsProgramming",
+] }
+
+[dev-dependencies]
+dvf-media = { path = "../dvf-media", features = ["testclips"] }

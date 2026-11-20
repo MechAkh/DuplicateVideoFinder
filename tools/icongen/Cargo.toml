@@ -1,0 +1,10 @@
+[package]
+name = "icongen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ico = "=0.6.0"
+resvg = "=0.50.0"

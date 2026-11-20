@@ -1,0 +1,419 @@
+// Mock backend: same command names and shapes as docs/api.md, with fake data.
+// Scenarios (?mock=): empty, three (default), many, scanning, noffmpeg.
+
+const FRAMES = 16;
+const SPRITE_VARIANTS = 24;
+// A sprite that fails to decode stands in for a 404 (a real 404 also logs a network error).
+const MISSING_THUMB = "data:image/jpeg;base64,AA==";
+
+// ---------- deterministic PRNG ----------
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ---------- placeholder sprites: canvas, FRAMES distinct frames in one row ----------
+async function makeSprites() {
+  const W = 160, H = 90;
+  const urls = [];
+  for (let v = 0; v < SPRITE_VARIANTS; v++) {
+    const c = document.createElement("canvas");
+    c.width = W * FRAMES; c.height = H;
+    const g = c.getContext("2d");
+    const hue = (v * 47) % 360;
+    for (let f = 0; f < FRAMES; f++) {
+      const x0 = f * W;
+      const h2 = (hue + f * 9) % 360;
+      const grad = g.createLinearGradient(x0, 0, x0 + W, H);
+      grad.addColorStop(0, `hsl(${h2} 45% 32%)`);
+      grad.addColorStop(0.6, `hsl(${(h2 + 200) % 360} 30% 14%)`);
+      grad.addColorStop(1, `hsl(${(h2 + 40) % 360} 55% 42%)`);
+      g.fillStyle = grad;
+      g.fillRect(x0, 0, W, H);
+      // a "subject" that moves across the frames, so scrubbing is visible
+      const cx = x0 + 20 + (f / (FRAMES - 1)) * (W - 40);
+      g.fillStyle = `hsl(${(hue + 120) % 360} 70% 70% / .85)`;
+      g.beginPath();
+      g.arc(cx, H * 0.55 + Math.sin(f / 2) * 12, 14, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = "rgba(255,255,255,.18)";
+      g.fillRect(x0, H - 18, W, 18);
+      g.fillStyle = "rgba(255,255,255,.85)";
+      g.font = "600 11px Segoe UI, system-ui, sans-serif";
+      g.fillText(`frame ${f + 1}/${FRAMES}`, x0 + 6, H - 5);
+    }
+    // toDataURL is synchronous (toBlob can stall in a background tab); keep short blob: URLs.
+    const b64 = c.toDataURL("image/jpeg", 0.8).split(",")[1];
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+    const blob = new Blob([bytes], { type: "image/jpeg" });
+    urls.push(URL.createObjectURL(blob));
+  }
+  return urls;
+}
+
+// ---------- data builders ----------
+let nextId = 1;
+function member(sprites, o) {
+  const id = nextId++;
+  const name = o.path.split("\\").pop();
+  const folder = o.path.slice(0, o.path.length - name.length - 1);
+  const container = name.split(".").pop().toLowerCase();
+  return {
+    id, path: o.path, name, folder,
+    size: o.size, mtime: o.mtime,
+    width: o.width, height: o.height,
+    duration: o.duration,
+    videoCodec: o.videoCodec || "h264", audioCodec: o.audioCodec === undefined ? "aac" : o.audioCodec,
+    fps: o.fps || 29.97, bitRate: o.bitRate || Math.round((o.size * 8) / o.duration),
+    container,
+    relation: o.relation, similarity: o.similarity ?? 100, cut: o.cut || null,
+    bestResolution: false, bestBitRate: false,
+    thumbUrl: o.noThumb ? MISSING_THUMB : sprites[o.sprite % sprites.length],
+    thumbFrames: FRAMES,
+    // No real media in the mock: a stream that fails to decode shows the "Open in player" fallback.
+    mediaUrl: "data:video/mp4;base64,AAAA",
+    playable: o.playable ?? ["mp4", "webm", "mov", "m4v"].includes(container),
+    _removed: false,
+  };
+}
+
+function markBest(members) {
+  const px = Math.max(...members.map((m) => m.width * m.height));
+  const br = Math.max(...members.map((m) => m.bitRate));
+  for (const m of members) {
+    m.bestResolution = m.width * m.height === px;
+    m.bestBitRate = br > 0 && m.bitRate === br;
+  }
+}
+
+const GB = 1024 ** 3, MB = 1024 ** 2;
+const T0 = 1718390000;
+
+function buildThree(sprites) {
+  const groups = [];
+  const refuse = new Map();
+  // Exact copies
+  const g1 = [
+    member(sprites, { path: "D:\\Videos\\Family\\2024\\Lisbon trip 2024.mp4", size: 2.21 * GB, mtime: T0, width: 3840, height: 2160, duration: 2537, relation: "reference", sprite: 3 }),
+    member(sprites, { path: "E:\\Backup\\Phone 2023\\DCIM\\Lisbon trip 2024.mp4", size: 2.21 * GB, mtime: T0, width: 3840, height: 2160, duration: 2537, relation: "exact", sprite: 3 }),
+    member(sprites, { path: "\\\\nas\\media\\Shared\\Family uploads\\from Ana\\July\\Lisbon trip 2024 (1).mp4", size: 2.21 * GB, mtime: T0 + 1600000, width: 3840, height: 2160, duration: 2537, relation: "exact", sprite: 3 }),
+  ];
+  refuse.set(g1[2].id, "The file is open in another program.");
+  // Similar
+  const g2 = [
+    member(sprites, { path: "\\\\nas\\media\\Movies\\The Long Night (2019).mkv", size: 8.41 * GB, mtime: T0 - 48000000, width: 1920, height: 1080, duration: 6724, relation: "reference", sprite: 9, videoCodec: "hevc", audioCodec: "eac3" }),
+    member(sprites, { path: "E:\\Backup\\Phone 2023\\Downloads\\the.long.night.720p.mp4", size: 1.85 * GB, mtime: T0 - 30000000, width: 1280, height: 720, duration: 6723, relation: "similar", similarity: 93.4, sprite: 9 }),
+    member(sprites, { path: "D:\\Videos\\Old rips\\long_night_480.avi", size: 0.98 * GB, mtime: T0 - 90000000, width: 854, height: 480, duration: 6723, relation: "similar", similarity: 91.2, sprite: 9, videoCodec: "mpeg4", audioCodec: "mp3", noThumb: true }),
+  ];
+  // Cut copies
+  const g3 = [
+    member(sprites, { path: "D:\\Videos\\Family\\School\\Recital \u2014 full.mov", size: 1.02 * GB, mtime: T0 - 33000000, width: 1920, height: 1080, duration: 602.4, relation: "reference", sprite: 15 }),
+    member(sprites, { path: "E:\\Backup\\Phone 2023\\Edits\\recital_trimmed.mp4", size: 0.87 * GB, mtime: T0 - 32900000, width: 1920, height: 1080, duration: 581.2, relation: "cut", similarity: 97.1, cut: { offsetSecs: 18.3, overlapSecs: 581.2, coverage: 0.98 }, sprite: 15 }),
+    member(sprites, { path: "E:\\Backup\\Phone 2023\\Edits\\recital_unfinished_download.webm", size: 0.64 * GB, mtime: T0 - 32800000, width: 1280, height: 720, duration: 450.0, relation: "cut", similarity: 95.6, cut: { offsetSecs: 0, overlapSecs: 450.0, coverage: 0.96 }, sprite: 15, videoCodec: "vp9", audioCodec: "opus" }),
+  ];
+  for (const g of [g1, g2, g3]) { markBest(g); groups.push({ members: g }); }
+  return { groups, refuse };
+}
+
+const WORDS = ["Holiday", "Birthday", "Concert", "Drone", "Garden", "Match", "Lecture", "Wedding", "Hike", "Studio", "Beach", "Snow", "City", "Night", "Clip", "Rehearsal", "Interview", "Timelapse"];
+const ROOTS = ["D:\\Videos", "E:\\Backup\\Phone 2023", "\\\\nas\\media", "F:\\Camera roll", "C:\\Users\\Public\\Videos"];
+const SUBS = ["2019", "2020", "2021", "2022", "2023", "2024", "Edits", "Raw", "Exports", "Downloads", "Shared\\Family"];
+const EXTS = ["mp4", "mp4", "mkv", "mov", "avi", "webm", "m4v"];
+
+function buildMany(sprites, count) {
+  const r = rng(1234);
+  const pick = (a) => a[Math.floor(r() * a.length)];
+  const groups = [];
+  for (let gi = 0; gi < count; gi++) {
+    const n = r() < 0.7 ? 2 + Math.floor(r() * 3) : 2 + Math.floor(r() * 19); // 2..20
+    const base = `${pick(WORDS)} ${pick(WORDS).toLowerCase()} ${1000 + gi}`;
+    const dur = 20 + r() * 5400;
+    const sprite = gi % SPRITE_VARIANTS;
+    const kind = r();
+    const members = [];
+    for (let k = 0; k < n; k++) {
+      const ext = pick(EXTS);
+      const path = `${pick(ROOTS)}\\${pick(SUBS)}\\${base}${k ? ` (${k})` : ""}.${ext}`;
+      const res = pick([[3840, 2160], [1920, 1080], [1280, 720], [854, 480]]);
+      const size = Math.round((0.05 + r() * 4) * GB);
+      let relation = k === 0 ? "reference" : kind < 0.3 ? "exact" : kind < 0.85 ? "similar" : "cut";
+      let similarity = relation === "reference" || relation === "exact" ? 100 : Math.round((50 + r() * 50) * 10) / 10;
+      let cut = null, d = dur;
+      if (relation === "cut") {
+        d = dur * (0.6 + r() * 0.38);
+        cut = { offsetSecs: Math.round(r() * (dur - d) * 10) / 10, overlapSecs: d, coverage: 0.9 + r() * 0.1 };
+      }
+      members.push(member(sprites, {
+        path, size, mtime: T0 - Math.floor(r() * 1.5e8), width: res[0], height: res[1], duration: d,
+        relation, similarity, cut, sprite, noThumb: r() < 0.03,
+      }));
+    }
+    markBest(members);
+    groups.push({ members });
+  }
+  return { groups, refuse: new Map() };
+}
+
+// ---------- the backend ----------
+export async function createMockBackend(scenario) {
+  const sprites = await makeSprites();
+  const listeners = new Map();
+  const emit = (name, payload) => (listeners.get(name) || new Set()).forEach((cb) => { try { cb(payload); } catch (e) { console.error(e); } });
+
+  let settings = { threshold: 90, recursive: true, useCache: true, findCutCopies: false, autoselect: "smaller_size", theme: "dark", ffmpegDir: "", sort: "space" };
+  const ffmpegOk = { found: true, ffmpegPath: "C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe", ffprobePath: "C:\\Tools\\ffmpeg\\bin\\ffprobe.exe", version: "8.0.1-essentials_build-www.gyan.dev", error: null };
+  let ffmpeg = scenario === "noffmpeg"
+    ? { found: false, ffmpegPath: null, ffprobePath: null, version: null, error: "ffprobe.exe was not found in the app folder or on PATH." }
+    : ffmpegOk;
+  let cache = scenario === "empty" ? { rows: 0, bytes: 0 } : { rows: 2481, bytes: 14.2 * MB };
+
+  let data = { groups: [], refuse: new Map() };
+  if (scenario === "three") data = buildThree(sprites);
+  if (scenario === "many") data = buildMany(sprites, 5000);
+  let hasResults = scenario === "three" || scenario === "many";
+  let lastBatch = null;
+  let scanTimer = null;
+  let scanning = false;
+  let errors = [];
+  let pickCount = 0;
+
+  const folders = {
+    empty: [],
+    three: ["D:\\Videos\\Family", "E:\\Backup\\Phone 2023", "\\\\nas\\media\\Movies"],
+    many: ["D:\\Videos", "E:\\Backup\\Phone 2023", "\\\\nas\\media", "F:\\Camera roll"],
+    scanning: ["D:\\Videos\\Family", "E:\\Backup\\Phone 2023", "\\\\nas\\media\\Movies"],
+    noffmpeg: ["D:\\Videos\\Family", "E:\\Backup\\Phone 2023"],
+  }[scenario] || [];
+
+  function results(threshold, sort) {
+    const groups = [];
+    let gid = 1;
+    for (const g of data.groups) {
+      const alive = g.members.filter((m) => !m._removed);
+      if (!alive.length) continue;
+      const ref = alive[0];
+      const ms = [ref, ...alive.slice(1).filter((m) => m.similarity >= threshold)];
+      if (ms.length < 2) continue;
+      const total = ms.reduce((a, m) => a + m.size, 0);
+      const largest = Math.max(...ms.map((m) => m.size));
+      groups.push({
+        id: gid++, referenceId: ref.id, reclaimableBytes: total - largest,
+        members: ms.map(({ _removed, ...m }, i) => (i === 0
+          ? { ...m, relation: "reference", similarity: 100, cut: null }
+          : m)),
+      });
+    }
+    const minSim = (g) => Math.min(...g.members.map((m) => m.similarity));
+    const cmp = {
+      space: (a, b) => b.reclaimableBytes - a.reclaimableBytes,
+      files: (a, b) => b.members.length - a.members.length || b.reclaimableBytes - a.reclaimableBytes,
+      match: (a, b) => minSim(a) - minSim(b),
+      path: (a, b) => a.members[0].path.localeCompare(b.members[0].path),
+    }[sort] || ((a, b) => b.reclaimableBytes - a.reclaimableBytes);
+    groups.sort(cmp);
+    return {
+      threshold, groups,
+      totalReclaimableBytes: groups.reduce((a, g) => a + g.reclaimableBytes, 0),
+      undoAvailable: !!lastBatch, undoCount: lastBatch ? lastBatch.length : 0,
+      errorCount: errors.length,
+    };
+  }
+
+  const allMembers = () => data.groups.flatMap((g) => g.members);
+  const current = () => results(settings.threshold, settings.sort);
+  const notify = (cmd, detail) => window.dispatchEvent(new CustomEvent("mock-action", { detail: { cmd, ...detail } }));
+  const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function runScan(args) {
+    scanning = true;
+    const phases = ["discovering", "hashing", "fingerprinting", ...(args.findCutCopies ? ["audio"] : []), "comparing"];
+    const files = 2481;
+    let pi = 0, done = 0, bytes = 0, tick = 0;
+    const started = Date.now();
+    scanTimer = setInterval(() => {
+      const phase = phases[pi];
+      const total = phase === "comparing" ? 9120 : files;
+      const step = Math.ceil(total / 22);
+      done = Math.min(total, done + step);
+      if (phase === "hashing" || phase === "fingerprinting") bytes += step * 31 * MB;
+      tick++;
+      emit("scan://progress", {
+        phase, done, total: phase === "discovering" ? 0 : total, bytesDone: bytes,
+        current: phase === "comparing" ? null : `${folders[tick % Math.max(1, folders.length)] || "D:\\Videos"}\\${WORDS[tick % WORDS.length]} ${tick}.mp4`,
+        filesPerSec: 18 + (tick % 7), mbPerSec: 380 + (tick % 11) * 9,
+        etaSecs: tick < 4 ? null : Math.max(0, Math.round((phases.length - pi) * 2.2 - (done / total) * 2.2)),
+        errors: tick > 12 ? 2 : tick > 6 ? 1 : 0,
+      });
+      if (done >= total) {
+        pi++; done = 0;
+        if (pi >= phases.length) {
+          clearInterval(scanTimer); scanTimer = null; scanning = false;
+          errors = [
+            { path: "E:\\Backup\\Phone 2023\\broken_upload.mp4", kind: "no_duration", message: "ffprobe reported no duration." },
+            { path: "\\\\nas\\media\\Movies\\sample.mkv", kind: "timeout", message: "Decoding took longer than 60 s." },
+          ];
+          nextId = 1;
+          data = scenario === "empty" ? { groups: [], refuse: new Map() } : buildThree(sprites);
+          lastBatch = null; hasResults = true;
+          const r = current();
+          emit("scan://finished", {
+            status: "done", message: null,
+            summary: {
+              videos: files, groups: r.groups.length,
+              duplicates: r.groups.reduce((a, g) => a + g.members.length - 1, 0),
+              reclaimableBytes: r.totalReclaimableBytes, errors: errors.length,
+              skippedSameFile: 1, cacheHits: args.useCache ? 1712 : 0, elapsedSecs: (Date.now() - started) / 1000,
+            },
+          });
+        }
+      }
+    }, 100);
+  }
+
+  const commands = {
+    async get_app_state() {
+      return { appVersion: "2.0.0", ffmpeg, settings: { ...settings }, cache: { ...cache }, scanning, hasResults };
+    },
+    async save_settings({ settings: s }) {
+      const t = Math.round(Number(s.threshold));
+      settings = { ...settings, ...s, threshold: Math.min(100, Math.max(60, isFinite(t) ? t : 90)) };
+      return { ...settings };
+    },
+    async pick_folders() {
+      await delay(150);
+      pickCount++;
+      return [`D:\\Videos\\Picked ${pickCount}`, `E:\\Archive\\Picked ${pickCount}`];
+    },
+    async normalize_dropped({ paths }) {
+      const out = [];
+      for (const p of paths) {
+        const last = p.split("\\").pop();
+        const dir = /\.[a-z0-9]{2,4}$/i.test(last) ? p.slice(0, p.length - last.length - 1) : p;
+        if (!out.includes(dir)) out.push(dir);
+      }
+      return out;
+    },
+    async start_scan(args) {
+      if (scanning) throw "A scan is already running.";
+      if (!ffmpeg.found) throw "FFmpeg is missing. Put ffmpeg.exe and ffprobe.exe next to the app or on PATH.";
+      if (!args.folders || !args.folders.length) throw "Add at least one folder.";
+      runScan(args);
+      return null;
+    },
+    async cancel_scan() {
+      if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
+      if (scanning) { scanning = false; setTimeout(() => emit("scan://finished", { status: "cancelled", message: null, summary: null }), 50); }
+      return null;
+    },
+    async get_results({ threshold, sort }) {
+      await delay(20);
+      settings.threshold = threshold; settings.sort = sort;
+      return results(threshold, sort);
+    },
+    async autoselect({ criterion, threshold }) {
+      const key = {
+        smaller_size: (m) => m.size, larger_size: (m) => -m.size,
+        lower_resolution: (m) => m.width * m.height, higher_resolution: (m) => -(m.width * m.height),
+        shorter_duration: (m) => m.duration, longer_duration: (m) => -m.duration,
+        older_date: (m) => m.mtime, newer_date: (m) => -m.mtime,
+        lower_bitrate: (m) => m.bitRate, higher_bitrate: (m) => -m.bitRate,
+      }[criterion];
+      const ids = [];
+      for (const g of results(threshold, settings.sort).groups) {
+        // keep the member that is "largest" by the criterion (ties: the reference)
+        let keep = g.members[0];
+        for (const m of g.members) if (key(m) > key(keep)) keep = m;
+        for (const m of g.members) if (m !== keep) ids.push(m.id);
+      }
+      return ids;
+    },
+    async recycle({ ids }) {
+      await delay(250);
+      const byId = new Map(allMembers().map((m) => [m.id, m]));
+      const refused = [], batch = [];
+      let freed = 0;
+      for (const id of ids) {
+        const m = byId.get(id);
+        if (!m || m._removed) continue;
+        if (data.refuse.has(id)) { refused.push({ path: m.path, reason: data.refuse.get(id) }); continue; }
+        m._removed = true; batch.push(m); freed += m.size;
+      }
+      if (batch.length) lastBatch = batch;
+      return { recycled: batch.length, freedBytes: freed, refused, results: current() };
+    },
+    async undo_recycle() {
+      await delay(200);
+      if (!lastBatch) throw "Nothing to undo.";
+      for (const m of lastBatch) m._removed = false;
+      const restored = lastBatch.length;
+      lastBatch = null;
+      return { restored, failed: [], results: current() };
+    },
+    async open_file({ id }) { notify("open_file", { id }); return null; },
+    async reveal_file({ id }) { notify("reveal_file", { id }); return null; },
+    async copy_text({ text }) {
+      try { await navigator.clipboard.writeText(text); } catch { /* clipboard may be blocked in a preview */ }
+      return null;
+    },
+    async clear_cache() { cache = { rows: 0, bytes: 0 }; return { ...cache }; },
+    async get_errors() {
+      return errors.length ? errors : [
+        { path: "E:\\Backup\\Phone 2023\\broken_upload.mp4", kind: "no_duration", message: "ffprobe reported no duration." },
+        { path: "\\\\nas\\media\\Movies\\sample.mkv", kind: "timeout", message: "Decoding took longer than 60 s." },
+        { path: "D:\\Videos\\Family\\clip_0007.3gp", kind: "too_few_frames", message: "Only 3 frames could be decoded." },
+      ];
+    },
+  };
+
+  if (scenario === "scanning") {
+    scanning = true;
+    settings.findCutCopies = true;
+    setTimeout(() => { scanning = false; runScan({ folders, findCutCopies: true, useCache: true }); }, 400);
+  }
+
+  // Browser drag and drop stands in for the Tauri drag-drop event.
+  function onDragDrop(cb) {
+    const pos = (e) => ({ x: e.clientX, y: e.clientY });
+    let depth = 0;
+    const enter = (e) => { e.preventDefault(); if (depth++ === 0) cb({ type: "enter", paths: [], position: pos(e) }); };
+    const over = (e) => { e.preventDefault(); cb({ type: "over", position: pos(e) }); };
+    const leave = (e) => { if (--depth <= 0) { depth = 0; cb({ type: "leave" }); } };
+    const drop = (e) => {
+      e.preventDefault(); depth = 0;
+      const files = [...(e.dataTransfer?.files || [])];
+      const paths = files.length ? files.map((f) => `C:\\Dropped\\${f.name}`) : ["C:\\Dropped\\Folder"];
+      cb({ type: "drop", paths, position: pos(e) });
+    };
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return Promise.resolve(() => {
+      window.removeEventListener("dragenter", enter); window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave); window.removeEventListener("drop", drop);
+    });
+  }
+
+  return {
+    invoke: async (name, args = {}) => {
+      const fn = commands[name];
+      if (!fn) throw `Unknown command: ${name}`;
+      return fn(args);
+    },
+    listen: (name, cb) => {
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name).add(cb);
+      return Promise.resolve(() => listeners.get(name).delete(cb));
+    },
+    onDragDrop,
+    extras: { scenario, initialFolders: folders.slice(), memberById: (id) => allMembers().find((m) => m.id === id) },
+  };
+}

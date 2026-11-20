@@ -1,0 +1,66 @@
+{
+  "threshold": 90,
+  "groups": [
+    {
+      "id": 1,
+      "referenceId": 0,
+      "reclaimableBytes": 1000,
+      "members": [
+        {
+          "id": 0,
+          "path": "C:\\v\\long.mp4",
+          "name": "long.mp4",
+          "folder": "C:\\v",
+          "size": 2000,
+          "mtime": 1700000000.0,
+          "width": 1280,
+          "height": 720,
+          "duration": 120.0,
+          "videoCodec": "h264",
+          "audioCodec": "aac",
+          "fps": 30.0,
+          "bitRate": 3000000,
+          "container": "mp4",
+          "relation": "reference",
+          "similarity": 100,
+          "cut": null,
+          "bestResolution": true,
+          "bestBitRate": true,
+          "thumbUrl": "http://thumb.localhost/0",
+          "thumbFrames": 16,
+          "mediaUrl": "http://media.localhost/0",
+          "playable": true
+        },
+        {
+          "id": 1,
+          "path": "C:\\v\\short.mkv",
+          "name": "short.mkv",
+          "folder": "C:\\v",
+          "size": 1000,
+          "mtime": 1700000001.0,
+          "width": 640,
+          "height": 360,
+          "duration": 60.0,
+          "videoCodec": "h264",
+          "audioCodec": null,
+          "fps": 30.0,
+          "bitRate": 2000000,
+          "container": "mkv",
+          "relation": "cut",
+          "similarity": 95.0,
+          "cut": { "offsetSecs": 18.0, "overlapSecs": 60.0, "coverage": 0.97 },
+          "bestResolution": false,
+          "bestBitRate": false,
+          "thumbUrl": "http://thumb.localhost/1",
+          "thumbFrames": 16,
+          "mediaUrl": "http://media.localhost/1",
+          "playable": false
+        }
+      ]
+    }
+  ],
+  "totalReclaimableBytes": 1000,
+  "undoAvailable": false,
+  "undoCount": 0,
+  "errorCount": 0
+}

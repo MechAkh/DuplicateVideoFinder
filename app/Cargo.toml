@@ -1,0 +1,32 @@
+[package]
+name = "dvf-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "dvf_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "DuplicateVideoFinderV2"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.7.6", features = [] }
+
+[dependencies]
+dvf-model = { path = "../crates/dvf-model" }
+dvf-media = { path = "../crates/dvf-media" }
+dvf-logic = { path = "../crates/dvf-logic" }
+dvf-shell = { path = "../crates/dvf-shell" }
+dvf-core = { path = "../crates/dvf-core" }
+dvf-cut = { path = "../crates/dvf-cut" }
+tauri = { version = "=2.12.7", features = [] }
+tauri-plugin-dialog = "=2.8.4"
+tauri-plugin-window-state = "=2.5.0"
+tauri-plugin-clipboard-manager = "=2.5.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+blake3 = "1.8"
+log = "0.4"

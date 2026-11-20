@@ -1,0 +1,27 @@
+[package]
+name = "dvf-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# The synthetic test-clip generator (`dvf_media::testclips`), for the tests of this and other crates.
+testclips = []
+
+[dependencies]
+dvf-model = { path = "../dvf-model" }
+serde_json = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+# The crate's own integration tests use the test clips.
+dvf-media = { path = ".", features = ["testclips"] }
+
+[[example]]
+name = "extract_bench"
+required-features = ["testclips"]

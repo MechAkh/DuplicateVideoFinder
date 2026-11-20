@@ -1,0 +1,14 @@
+[package]
+name = "dvf-cut"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dvf-model = { path = "../dvf-model" }
+dvf-media = { path = "../dvf-media" }
+dvf-logic = { path = "../dvf-logic" }
+rusty-chromaprint = "=0.3.0"
+
+[dev-dependencies]
+dvf-media = { path = "../dvf-media", features = ["testclips"] }

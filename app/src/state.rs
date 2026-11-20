@@ -1,0 +1,163 @@
+//! The app state: settings, ffmpeg, the session, the scan handle, Undo and the thumbs.
+//!
+//! Every lock is short: no lock is held across a decode, a recycle or a dialog.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use dvf_core::Session;
+use dvf_logic::settings::{self, Settings, SortKey};
+use dvf_media::FfmpegTools;
+use dvf_model::{CancelToken, VideoRecord};
+use dvf_shell::RecycleReport;
+
+use crate::thumbs::ThumbService;
+
+/// The files of the data folder. Every path is injected, so tests pass temp folders.
+#[derive(Clone, Debug)]
+pub struct Paths {
+    pub data_dir: PathBuf,
+    pub settings: PathBuf,
+    pub cache: PathBuf,
+    pub thumbs: PathBuf,
+    pub window_state: PathBuf,
+}
+
+impl Paths {
+    pub fn in_dir(data_dir: &Path) -> Paths {
+        Paths {
+            data_dir: data_dir.to_path_buf(),
+            settings: data_dir.join("settings.json"),
+            cache: data_dir.join("cache.sqlite"),
+            thumbs: data_dir.join("thumbs"),
+            window_state: data_dir.join("window-state.json"),
+        }
+    }
+}
+
+/// The data folder: `DVF_DATA_DIR` when it is set (tests and the smoke test), else
+/// `%LOCALAPPDATA%\DuplicateVideoFinderV2`.
+pub fn default_data_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("DVF_DATA_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("DuplicateVideoFinderV2")
+}
+
+/// The running scan.
+pub struct ScanHandle {
+    pub cancel: CancelToken,
+    pub thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// The last recycled batch: what Undo restores.
+pub struct UndoRecord {
+    pub report: RecycleReport,
+    pub records: Vec<VideoRecord>,
+}
+
+pub struct AppState {
+    pub paths: Paths,
+    pub settings: Mutex<Settings>,
+    pub ffmpeg: Mutex<Result<FfmpegTools, String>>,
+    pub session: RwLock<Option<Session>>,
+    pub scan: Mutex<Option<ScanHandle>>,
+    pub undo: Mutex<Option<UndoRecord>>,
+    /// The threshold and the sort of the last `get_results` (used by recycle and undo).
+    pub view: Mutex<(f32, SortKey)>,
+    pub thumbs: ThumbService,
+}
+
+pub type Shared = Arc<AppState>;
+
+fn ffmpeg_dir(s: &Settings) -> Option<PathBuf> {
+    let d = s.ffmpeg_dir.trim();
+    (!d.is_empty()).then(|| PathBuf::from(d))
+}
+
+/// Finds ffmpeg for the settings (the custom folder, the exe folder, then PATH).
+pub fn locate_for(s: &Settings) -> Result<FfmpegTools, String> {
+    dvf_media::locate(ffmpeg_dir(s).as_deref())
+}
+
+impl AppState {
+    /// The state with the given settings and ffmpeg result.
+    pub fn new(paths: Paths, settings: Settings, ffmpeg: Result<FfmpegTools, String>) -> AppState {
+        let thumbs = ThumbService::new(paths.thumbs.clone(), ffmpeg.as_ref().ok().cloned());
+        let view = (f32::from(settings.threshold), settings.sort);
+        AppState {
+            paths,
+            view: Mutex::new(view),
+            settings: Mutex::new(settings),
+            ffmpeg: Mutex::new(ffmpeg),
+            session: RwLock::new(None),
+            scan: Mutex::new(None),
+            undo: Mutex::new(None),
+            thumbs,
+        }
+    }
+
+    /// Loads the settings from the data folder and finds ffmpeg.
+    pub fn load(paths: Paths) -> AppState {
+        let s = settings::load(&paths.settings);
+        let ff = locate_for(&s);
+        AppState::new(paths, s, ff)
+    }
+
+    pub fn settings(&self) -> MutexGuard<'_, Settings> {
+        self.settings.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn ffmpeg(&self) -> MutexGuard<'_, Result<FfmpegTools, String>> {
+        self.ffmpeg.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn session(&self) -> RwLockReadGuard<'_, Option<Session>> {
+        self.session.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn session_mut(&self) -> RwLockWriteGuard<'_, Option<Session>> {
+        self.session.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn scan(&self) -> MutexGuard<'_, Option<ScanHandle>> {
+        self.scan.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn undo(&self) -> MutexGuard<'_, Option<UndoRecord>> {
+        self.undo.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn view(&self) -> (f32, SortKey) {
+        *self.view.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_view(&self, threshold: f32, sort: SortKey) {
+        *self.view.lock().unwrap_or_else(|e| e.into_inner()) = (threshold, sort);
+    }
+
+    /// The number of files in the Undo record.
+    pub fn undo_count(&self) -> usize {
+        self.undo().as_ref().map_or(0, |u| u.report.recycled.len())
+    }
+
+    pub fn is_scanning(&self) -> bool {
+        self.scan().is_some()
+    }
+
+    /// Cancels a running scan and the thumb queue (the app is closing).
+    pub fn shutdown(&self) {
+        if let Some(h) = self.scan().as_ref() {
+            h.cancel.cancel();
+        }
+        self.thumbs.cancel_all();
+    }
+}
