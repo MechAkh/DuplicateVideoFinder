@@ -60,9 +60,9 @@ The workspace `Cargo.toml` is at the root (resolver 3).
 | `crates\dvf-logic` | GUI-free logic: similarity, grouping, auto-select, settings (hand-parsed JSON, atomic write). |
 | `crates\dvf-cut` | Cut copies: audio fingerprint, inverted index of candidate pairs (with a brute-force reference test), alignment, visual check. |
 | `crates\dvf-core` | The scan pipeline, the SQLite cache, volume classes and concurrency, and the `Session` (results, auto-select, recycle bookkeeping). |
-| `crates\dvf-shell` | Windows shell: Recycle Bin through `IFileOperation`, with restore; open; `explorer.exe /select,"<path>"` (the string is built and pinned by a test). |
+| `crates\dvf-shell` | Windows shell: Recycle Bin through `IFileOperation`, with restore; the Recycle Bin size pre-check (`binlimit.rs`); open; `explorer.exe /select,"<path>"` (the string is built and pinned by a test). |
 | `crates\dvf-cli` | The command line (`dvf-cli scan`, `dvf-cli fingerprint`). It never deletes. |
-| `app` | Package `dvf-app`, binary `DuplicateVideoFinderV2`: the Tauri 2 shell. Commands (`docs\api.md`), the `media://` and `thumb://` protocols, the thumbnail service, the recycle guard. |
+| `app` | Package `dvf-app`, binary `DuplicateVideoFinderV2`: the Tauri 2 shell. Commands (`docs\api.md`), the `media://` and `thumb://` protocols, the thumbnail service, the recycle guard, the undo stack (`state.rs`), the crash log (`crash.rs`), and the single-instance plugin (`tauri-plugin-single-instance` pinned `=2.5.5`, registered first, off when `DVF_DATA_DIR` is set). |
 | `ui\` | HTML/CSS/JS. `ui\js\mock.js` lets the UI run in a browser without Rust. |
 | `tools\icongen` | Renders `ui\assets\icon.svg` into `app\icons\icon.ico`. |
 
@@ -112,7 +112,8 @@ Concurrency:
 - Both protocols serve only ids of the current results. Any other id gets a
   403, and so does a recycled id until Undo puts it back.
 - The data folder is `%LOCALAPPDATA%\DuplicateVideoFinderV2`
-  (`settings.json`, `cache.sqlite`, `thumbs\`, `window-state.json`).
+  (`settings.json`, `cache.sqlite`, `thumbs\`, `window-state.json`,
+  `crash.log`).
   `DVF_DATA_DIR` replaces it; the tests and the smoke test use it. The folder
   list is never saved.
 
@@ -136,7 +137,14 @@ Concurrency:
   `IFileOperation` per file and cancels any item that would not go to the
   Recycle Bin (`docs\probes-shell.md` shows why one operation per file is
   needed). Do not replace it with the `trash` crate or with Send2Trash-style
-  flags: both can delete permanently (v1 bug B5).
+  flags: both can delete permanently (v1 bug B5). Before the operation, the
+  bin size pre-check (`binlimit.rs`) refuses a file when the bin is turned
+  off (`NukeOnDelete`) or the file is too big for it. Keep both checks: a
+  file too big for the bin passes the `PreDeleteItem` flag test and is then
+  deleted permanently, with no prompt (the image finder's probe, see
+  `docs\probes-shell.md` section 5).
+- **Undo restores the exact recorded item, never by path.** The undo stack
+  holds the Recycle Bin item that each delete returned.
 - **The recycle guard:** a file is recycled only when its size and mtime
   still match the scan. Otherwise it is refused.
 - **The protocols serve only active ids.** Do not let `media://` or
@@ -151,6 +159,29 @@ Concurrency:
   extraction argument, a timeout, a batch size or a cut-copy constant, read
   the probe that set it, and record new evidence there.
 
+## App family
+
+The two apps share the UI code, the layout and the neutral tokens; only the
+accent, the name, the icon glyph and the media-specific parts differ. A UI
+change in one app is ported to the other in the same piece of work, or
+recorded as a known difference in both CLAUDE.md files.
+
+- The sibling is `..\DuplicateImageFinderV2` (teal accent). Its `ui\` is a
+  port of this one, with its own adapter in `ui\js\api.js` over its own
+  `docs\IPC.md`.
+- Identical in both apps today: `ui\js\state.js`, `format.js`,
+  `contextmenu.js`, `dialogs.js`, `keyboard.js`, `grouplist.js`.
+- Known differences:
+  - `dom.js`: 5 more icons in the image finder.
+  - `layout.js`: the image finder's tile size is 120..360, default 200, with
+    4:3 thumbnails.
+  - `tokens.css`: the accent set only.
+  - `app.css`: an "Image finder only" section is appended in the image
+    finder.
+  - The media-specific files: `index.html`, `api.js`, `main.js`,
+    `sidebar.js`, `panels.js`, `results.js`, `tile.js`, `mock.js`. The image
+    finder also has `viewer.js`.
+
 ## Docs
 
 | File | Holds |
@@ -158,5 +189,7 @@ Concurrency:
 | `docs\api.md` | The UI to Rust contract: types, commands, events, the `thumb://` and `media://` protocols, drag and drop. |
 | `docs\probes.md` | Frame extraction: the strategies measured, the chosen ffmpeg command, the memory bound and the timings. |
 | `docs\probes-cut.md` | Cut copies: Chromaprint match rates, `VOTE_MIN` and the other constants, cost, the index memory, the same-audio visual check. |
-| `docs\probes-shell.md` | Recycle Bin delete and restore with `IFileOperation`, the subst-drive case, the proof of v1 bug B5. |
+| `docs\probes-shell.md` | Recycle Bin delete and restore with `IFileOperation`, the subst-drive case, the proof of v1 bug B5, the too-big file and the bin size pre-check. |
 | `docs\superpowers\specs\2026-11-20-duplicate-video-finder-v2-design.md` | The design: method, pipeline, v1 bug list. Some numbers changed during the build; the code and the probe docs win. |
+| `docs\superpowers\specs\2026-11-20-app-family-design.md` | The app family design: what the video and the image finder share. |
+| `docs\superpowers\plans\2026-11-20-app-family.md` | The plan for the app family work. |

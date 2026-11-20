@@ -7,13 +7,18 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::autoselect::Criterion;
+use crate::autoselect::KeepRule;
 
 /// The settings file format version.
 pub const VERSION: u64 = 1;
 pub const THRESHOLD_MIN: u8 = 60;
 pub const THRESHOLD_MAX: u8 = 100;
 pub const THRESHOLD_DEFAULT: u8 = 90;
+/// The largest tile width in CSS px: 200..480 in steps of 10.
+pub const TILE_SIZE_MIN: u32 = 200;
+pub const TILE_SIZE_MAX: u32 = 480;
+pub const TILE_SIZE_STEP: u32 = 10;
+pub const TILE_SIZE_DEFAULT: u32 = 340;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,7 +47,9 @@ pub struct Settings {
     pub recursive: bool,
     pub use_cache: bool,
     pub find_cut_copies: bool,
-    pub autoselect: Criterion,
+    /// Never [`KeepRule::PreferFolder`] after a parse: that rule is not stored.
+    pub keep_rule: KeepRule,
+    pub tile_size: u32,
     pub theme: Theme,
     pub ffmpeg_dir: String,
     pub sort: SortKey,
@@ -55,7 +62,8 @@ impl Default for Settings {
             recursive: true,
             use_cache: true,
             find_cut_copies: false,
-            autoselect: Criterion::SmallerSize,
+            keep_rule: KeepRule::LargestFile,
+            tile_size: TILE_SIZE_DEFAULT,
             theme: Theme::Dark,
             ffmpeg_dir: String::new(),
             sort: SortKey::Space,
@@ -65,14 +73,40 @@ impl Default for Settings {
 
 impl Settings {
     /// The JSON object that `save` writes: the camelCase fields plus `"version": 1`.
+    /// A `prefer_folder` rule is written as the default rule: it is never stored.
     pub fn to_json(&self) -> Value {
         let mut obj = Map::new();
         obj.insert("version".into(), Value::from(VERSION));
-        if let Ok(Value::Object(fields)) = serde_json::to_value(self) {
+        let mut s = self.clone();
+        if s.keep_rule == KeepRule::PreferFolder {
+            s.keep_rule = KeepRule::default();
+        }
+        if let Ok(Value::Object(fields)) = serde_json::to_value(&s) {
             obj.extend(fields);
         }
         Value::Object(obj)
     }
+}
+
+fn parse_tile_size(v: &Value) -> Option<u32> {
+    let x = v.as_f64()?;
+    if !x.is_finite() {
+        return Some(if x > 0.0 {
+            TILE_SIZE_MAX
+        } else {
+            TILE_SIZE_MIN
+        });
+    }
+    let step = f64::from(TILE_SIZE_STEP);
+    let x = ((x / step).round() * step).clamp(f64::from(TILE_SIZE_MIN), f64::from(TILE_SIZE_MAX));
+    Some(x as u32)
+}
+
+/// A stored keep rule: any value but `prefer_folder`.
+fn parse_keep_rule(v: &Value) -> Option<KeepRule> {
+    KeepRule::deserialize(v)
+        .ok()
+        .filter(|r| *r != KeepRule::PreferFolder)
 }
 
 fn parse_threshold(v: &Value) -> Option<u8> {
@@ -120,8 +154,17 @@ pub fn parse(json: &str) -> Settings {
     if let Some(v) = get("findCutCopies").and_then(Value::as_bool) {
         s.find_cut_copies = v;
     }
-    if let Some(v) = get("autoselect").and_then(|v| Criterion::deserialize(v).ok()) {
-        s.autoselect = v;
+    // `keepRule`, else the 2.0.0 `autoselect` value mapped to the rule with the same keeper.
+    if let Some(v) = get("keepRule").and_then(parse_keep_rule) {
+        s.keep_rule = v;
+    } else if let Some(v) = get("autoselect")
+        .and_then(Value::as_str)
+        .and_then(KeepRule::from_legacy)
+    {
+        s.keep_rule = v;
+    }
+    if let Some(v) = get("tileSize").and_then(parse_tile_size) {
+        s.tile_size = v;
     }
     if let Some(v) = get("theme").and_then(parse_theme) {
         s.theme = v;
@@ -131,6 +174,23 @@ pub fn parse(json: &str) -> Settings {
     }
     if let Some(v) = get("sort").and_then(parse_sort) {
         s.sort = v;
+    }
+    s
+}
+
+/// Settings sent by the UI, parsed like [`parse`]. A `keepRule` of `prefer_folder` keeps
+/// the rule of `previous`: that rule is chosen per Auto-select and never stored.
+pub fn parse_update(json: &str, previous: &Settings) -> Settings {
+    let mut s = parse(json);
+    let wants_folder = serde_json::from_str::<Value>(json.trim_start_matches('\u{feff}'))
+        .ok()
+        .and_then(|v| v.get("keepRule").cloned())
+        .is_some_and(|v| v == "prefer_folder");
+    if wants_folder {
+        s.keep_rule = match previous.keep_rule {
+            KeepRule::PreferFolder => KeepRule::default(),
+            r => r,
+        };
     }
     s
 }
@@ -224,7 +284,8 @@ mod tests {
 
         let s = parse(
             r#"{"threshold":75,"recursive":"no","useCache":0,"findCutCopies":true,
-                "autoselect":"bogus","theme":"light","ffmpegDir":7,"sort":"match"}"#,
+                "keepRule":"bogus","autoselect":3,"tileSize":"big",
+                "theme":"light","ffmpegDir":7,"sort":"match"}"#,
         );
         let want = Settings {
             threshold: 75,
@@ -239,9 +300,10 @@ mod tests {
             assert_eq!(parse(junk), Settings::default(), "{junk:?}");
         }
         let s = parse(
-            r#"{"autoselect":"newer_date","theme":"system","ffmpegDir":"C:\\ff","sort":"path"}"#,
+            r#"{"keepRule":"oldest","tileSize":250,"theme":"system","ffmpegDir":"C:\\ff","sort":"path"}"#,
         );
-        assert_eq!(s.autoselect, Criterion::NewerDate);
+        assert_eq!(s.keep_rule, KeepRule::Oldest);
+        assert_eq!(s.tile_size, 250);
         assert_eq!(s.theme, Theme::System);
         assert_eq!(s.ffmpeg_dir, r"C:\ff");
         assert_eq!(s.sort, SortKey::Path);
@@ -282,19 +344,21 @@ mod tests {
         assert_eq!(
             keys,
             [
-                "autoselect",
                 "ffmpegDir",
                 "findCutCopies",
+                "keepRule",
                 "recursive",
                 "sort",
                 "theme",
                 "threshold",
+                "tileSize",
                 "useCache",
                 "version"
             ]
         );
         assert_eq!(obj["version"], 1);
-        assert_eq!(obj["autoselect"], "smaller_size");
+        assert_eq!(obj["keepRule"], "largest_file");
+        assert_eq!(obj["tileSize"], 340);
         assert_eq!(obj["theme"], "dark");
         assert_eq!(obj["sort"], "space");
     }
@@ -311,7 +375,8 @@ mod tests {
             recursive: false,
             use_cache: false,
             find_cut_copies: true,
-            autoselect: Criterion::HigherBitrate,
+            keep_rule: KeepRule::LowestBitrate,
+            tile_size: 420,
             theme: Theme::System,
             ffmpeg_dir: r"D:\tools\ffmpeg ü [x]".into(),
             sort: SortKey::Files,
@@ -348,5 +413,97 @@ mod tests {
         let as_dir = dir.0.join("dir.json");
         fs::create_dir_all(&as_dir).unwrap();
         assert_eq!(load(&as_dir), Settings::default());
+    }
+
+    #[test]
+    fn legacy_autoselect_is_mapped() {
+        let table = [
+            ("smaller_size", KeepRule::LargestFile),
+            ("larger_size", KeepRule::SmallestFile),
+            ("lower_resolution", KeepRule::HighestResolution),
+            ("higher_resolution", KeepRule::LowestResolution),
+            ("shorter_duration", KeepRule::Longest),
+            ("longer_duration", KeepRule::Shortest),
+            ("older_date", KeepRule::Newest),
+            ("newer_date", KeepRule::Oldest),
+            ("lower_bitrate", KeepRule::HighestBitrate),
+            ("higher_bitrate", KeepRule::LowestBitrate),
+        ];
+        for (old, rule) in table {
+            assert_eq!(KeepRule::from_legacy(old), Some(rule));
+            let s = parse(&format!(r#"{{"version":1,"autoselect":"{old}"}}"#));
+            assert_eq!(s.keep_rule, rule, "{old}");
+        }
+        assert_eq!(KeepRule::from_legacy("bogus"), None);
+        assert_eq!(KeepRule::from_legacy("largest_file"), None);
+
+        // A 2.0.0 file: no keepRule, no tileSize. The next save writes keepRule.
+        let v200 = r#"{"version":1,"threshold":85,"recursive":true,"useCache":true,
+            "findCutCopies":false,"autoselect":"smaller_size","theme":"dark",
+            "ffmpegDir":"","sort":"space"}"#;
+        let s = parse(v200);
+        assert_eq!(s.keep_rule, KeepRule::LargestFile);
+        assert_eq!(s.tile_size, 340);
+        assert_eq!(s.threshold, 85);
+        let obj = s.to_json();
+        assert_eq!(obj["keepRule"], "largest_file");
+        assert!(obj.get("autoselect").is_none());
+
+        // keepRule wins over an old autoselect value.
+        let s = parse(r#"{"keepRule":"newest","autoselect":"smaller_size"}"#);
+        assert_eq!(s.keep_rule, KeepRule::Newest);
+        let s = parse(r#"{"keepRule":"prefer_folder","autoselect":"newer_date"}"#);
+        assert_eq!(s.keep_rule, KeepRule::Oldest);
+    }
+
+    #[test]
+    fn prefer_folder_is_never_stored() {
+        let dir = TempDir::new();
+        let path = dir.0.join("settings.json");
+        let previous = Settings {
+            keep_rule: KeepRule::Shortest,
+            ..Settings::default()
+        };
+        let s = parse_update(r#"{"keepRule":"prefer_folder","threshold":70}"#, &previous);
+        assert_eq!(s.keep_rule, KeepRule::Shortest);
+        assert_eq!(s.threshold, 70);
+        save(&path, &s).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("prefer_folder"), "{text}");
+        assert_eq!(load(&path).keep_rule, KeepRule::Shortest);
+
+        // Any other rule from the UI is taken as it is.
+        let s = parse_update(r#"{"keepRule":"newest"}"#, &previous);
+        assert_eq!(s.keep_rule, KeepRule::Newest);
+        // A plain parse never yields prefer_folder.
+        assert_eq!(
+            parse(r#"{"keepRule":"prefer_folder"}"#).keep_rule,
+            KeepRule::LargestFile
+        );
+        // Even a value set in code is not written.
+        let forced = Settings {
+            keep_rule: KeepRule::PreferFolder,
+            ..Settings::default()
+        };
+        save(&path, &forced).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("prefer_folder"), "{text}");
+        assert_eq!(load(&path).keep_rule, KeepRule::LargestFile);
+    }
+
+    #[test]
+    fn tile_size_is_clamped_and_stepped() {
+        let t = |json: &str| parse(json).tile_size;
+        assert_eq!(t(r#"{"tileSize":100}"#), 200);
+        assert_eq!(t(r#"{"tileSize":205}"#), 210);
+        assert_eq!(t(r#"{"tileSize":204}"#), 200);
+        assert_eq!(t(r#"{"tileSize":999}"#), 480);
+        assert_eq!(t(r#"{"tileSize":"x"}"#), 340);
+        assert_eq!(t(r#"{"tileSize":null}"#), 340);
+        assert_eq!(t(r#"{"tileSize":-50}"#), 200);
+        assert_eq!(t(r#"{"tileSize":1e300}"#), 480);
+        assert_eq!(t(r#"{"tileSize":480}"#), 480);
+        assert_eq!(t(r#"{"tileSize":336.2}"#), 340);
+        assert_eq!(t("{}"), 340);
     }
 }

@@ -29,7 +29,8 @@
           "thumbUrl": "http://thumb.localhost/0",
           "thumbFrames": 16,
           "mediaUrl": "http://media.localhost/0",
-          "playable": true
+          "playable": true,
+          "readable": true
         },
         {
           "id": 1,
@@ -54,13 +55,15 @@
           "thumbUrl": "http://thumb.localhost/1",
           "thumbFrames": 16,
           "mediaUrl": "http://media.localhost/1",
-          "playable": false
+          "playable": false,
+          "readable": true
         }
       ]
     }
   ],
   "totalReclaimableBytes": 1000,
   "undoAvailable": false,
+  "undoDepth": 0,
   "undoCount": 0,
   "errorCount": 0
 }

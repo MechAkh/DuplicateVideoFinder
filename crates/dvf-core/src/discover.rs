@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -24,6 +24,25 @@ pub struct Discovered {
     pub files: Vec<FileEntry>,
     pub errors: Vec<ScanError>,
     pub skipped_same_file: u32,
+    /// Online-only (cloud placeholder) video files, never opened. Not errors.
+    pub skipped_online: u32,
+}
+
+/// `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`, `FILE_ATTRIBUTE_RECALL_ON_OPEN` and
+/// `FILE_ATTRIBUTE_OFFLINE`: reading such a file makes OneDrive download it.
+const PLACEHOLDER_ATTRS: u32 = 0x40_0000 | 0x4_0000 | 0x1000;
+
+/// True for a cloud placeholder (online-only) file.
+pub fn is_placeholder(attrs: u32) -> bool {
+    attrs & PLACEHOLDER_ATTRS != 0
+}
+
+/// The system folders that a walk never enters (a root is scanned as given).
+fn is_system_dir(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        n.eq_ignore_ascii_case("$RECYCLE.BIN")
+            || n.eq_ignore_ascii_case("System Volume Information")
+    })
 }
 
 /// The identity of a file or folder: the volume serial number and the file index.
@@ -78,6 +97,7 @@ struct Walk<'a> {
     visited_dirs: HashSet<FileId>,
     found: Vec<(PathBuf, fs::Metadata)>,
     errors: Vec<ScanError>,
+    skipped_online: u32,
 }
 
 impl Walk<'_> {
@@ -106,11 +126,15 @@ impl Walk<'_> {
                 return;
             }
         };
-        // The entry type comes from the directory listing, with no extra open.
-        let mut entries: Vec<(PathBuf, Option<fs::FileType>)> = Vec::new();
+        // The entry type and attributes come from the directory listing, with no
+        // extra open (on Windows `DirEntry::metadata` uses the find data).
+        let mut entries: Vec<(PathBuf, Option<fs::FileType>, u32)> = Vec::new();
         for ent in rd {
             match ent {
-                Ok(ent) => entries.push((ent.path(), ent.file_type().ok())),
+                Ok(ent) => {
+                    let attrs = ent.metadata().map(|m| m.file_attributes()).unwrap_or(0);
+                    entries.push((ent.path(), ent.file_type().ok(), attrs));
+                }
                 Err(e) => self
                     .errors
                     .push(io_error(dir, "cannot read the folder", &e)),
@@ -118,20 +142,25 @@ impl Walk<'_> {
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         let mut subdirs = Vec::new();
-        for (p, ft) in entries {
+        for (p, ft, attrs) in entries {
             if self.cancel.is_cancelled() {
                 return;
             }
             let link = match ft {
                 // A plain folder: recurse with no call.
                 Some(t) if t.is_dir() && !t.is_symlink() => {
-                    if self.recursive {
+                    if self.recursive && !is_system_dir(&p) {
                         subdirs.push(p);
                     }
                     continue;
                 }
                 // A plain file that is not a video: skip with no call.
                 Some(t) if t.is_file() && !t.is_symlink() && !is_video(&p) => continue,
+                // An online-only video: counted, never opened.
+                Some(t) if t.is_file() && !t.is_symlink() && is_placeholder(attrs) => {
+                    self.skipped_online += 1;
+                    continue;
+                }
                 Some(t) => t.is_symlink(),
                 None => true,
             };
@@ -151,9 +180,11 @@ impl Walk<'_> {
                 }
             };
             if md.is_dir() {
-                if self.recursive {
+                if self.recursive && !is_system_dir(&p) {
                     subdirs.push(p);
                 }
+            } else if md.is_file() && is_video(&p) && is_placeholder(md.file_attributes()) {
+                self.skipped_online += 1;
             } else if md.is_file() && is_video(&p) {
                 self.found.push((p, md));
                 (self.on_file)(self.found.len());
@@ -181,6 +212,7 @@ pub fn discover(
         visited_dirs: HashSet::new(),
         found: Vec::new(),
         errors: Vec::new(),
+        skipped_online: 0,
     };
     for f in folders {
         let abs = std::path::absolute(f).unwrap_or_else(|_| f.clone());
@@ -189,13 +221,17 @@ pub fn discover(
     let Walk {
         mut found,
         mut errors,
+        skipped_online,
         ..
     } = walk;
 
     // Sorted by path, so that the copy that is kept, and the ids, never depend on the walk order.
     found.sort_by(|a, b| a.0.cmp(&b.0));
     let mut seen: HashSet<FileId> = HashSet::new();
-    let mut out = Discovered::default();
+    let mut out = Discovered {
+        skipped_online,
+        ..Discovered::default()
+    };
     for (path, md) in found {
         if cancel.is_cancelled() {
             break;
@@ -337,6 +373,72 @@ mod tests {
         let d = run(&[tmp.path().join("nope")], true);
         assert_eq!(d.errors.len(), 1);
         assert_eq!(d.errors[0].kind, ErrorKind::Io);
+    }
+
+    #[test]
+    fn is_placeholder_bits() {
+        assert!(is_placeholder(0x40_0000));
+        assert!(is_placeholder(0x4_0000));
+        assert!(is_placeholder(0x1000));
+        assert!(is_placeholder(0x1000 | 0x20));
+        assert!(!is_placeholder(0));
+        assert!(!is_placeholder(0x20 | 0x80 | 0x10 | 0x400));
+    }
+
+    #[test]
+    fn skips_recycle_bin_and_svi_dirs_case_insensitive() {
+        let tmp = TempDir::new("sysdirs");
+        for d in ["$Recycle.Bin", "system volume information", "normal"] {
+            let sub = tmp.path().join(d);
+            fs::create_dir_all(&sub).unwrap();
+            fs::write(sub.join("x.mp4"), b"video").unwrap();
+        }
+        let d = run(&[tmp.path().to_path_buf()], true);
+        let names: Vec<_> = d
+            .files
+            .iter()
+            .map(|f| f.path.strip_prefix(tmp.path()).unwrap().to_path_buf())
+            .collect();
+        assert_eq!(names, [Path::new("normal").join("x.mp4")]);
+        assert!(d.errors.is_empty(), "{:?}", d.errors);
+    }
+
+    #[test]
+    fn root_named_recycle_bin_is_scanned() {
+        let tmp = TempDir::new("rootbin");
+        let root = tmp.path().join("$RECYCLE.BIN");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("x.mp4"), b"video").unwrap();
+        let d = run(std::slice::from_ref(&root), true);
+        assert_eq!(d.files.len(), 1, "{:?}", d.errors);
+        assert_eq!(d.files[0].path, root.join("x.mp4"));
+    }
+
+    #[test]
+    fn offline_file_is_skipped_and_counted() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, SetFileAttributesW};
+        let tmp = TempDir::new("offline");
+        let off = tmp.path().join("cloud.mp4");
+        fs::write(&off, b"video").unwrap();
+        fs::write(tmp.path().join("local.mp4"), b"video").unwrap();
+        let wide: Vec<u16> = off.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: a NUL-terminated path that lives across the call.
+        let ok = unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_OFFLINE) };
+        assert_ne!(ok, 0, "SetFileAttributesW failed");
+        assert!(is_placeholder(
+            fs::metadata(&off).unwrap().file_attributes()
+        ));
+
+        let d = run(&[tmp.path().to_path_buf()], true);
+        let names: Vec<_> = d
+            .files
+            .iter()
+            .map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["local.mp4"]);
+        assert_eq!(d.skipped_online, 1);
+        assert!(d.errors.is_empty(), "{:?}", d.errors);
     }
 
     #[test]

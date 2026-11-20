@@ -21,7 +21,7 @@ button:disabled { cursor: default; }
 .ico { flex: none; display: block; }
 
 /* ---------- shell ---------- */
-.app { display: grid; grid-template-columns: 300px minmax(0, 1fr); height: 100vh; min-width: 1024px; }
+.app { display: grid; grid-template-columns: 300px minmax(0, 1fr); height: 100vh; min-width: 880px; }
 .side { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 16px 18px 10px; }
 .brand-name { font: 600 14px/1.2 var(--font-display); }
@@ -116,7 +116,14 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border-radius
 .search:focus-within { border-color: var(--accent); }
 .search input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; color: var(--text); user-select: text; }
 .search input::placeholder { color: var(--text-3); }
+.summary .stat.online { color: var(--text-3); font-size: 12px; }
 .select-wrap { display: inline-flex; align-items: center; gap: 8px; }
+/* tile size: a compact slider between a small-grid and a large-grid glyph */
+.tile-size { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 2px 0 6px; color: var(--text-3); }
+.tile-size input[type="range"] { width: 96px; }
+.ts-ico { display: inline-flex; }
+.ts-ico.small .ico { width: 13px; height: 13px; }
+.tile-size:hover { color: var(--text-2); }
 .ab-label { color: var(--text-2); }
 select { height: 32px; border-radius: var(--r); border: 1px solid var(--border-strong); background: var(--surface-2); padding: 0 8px; color: var(--text); }
 select option { background: var(--surface); color: var(--text); }
@@ -135,12 +142,17 @@ select option { background: var(--surface); color: var(--text); }
 .panel-host:empty { display: none; }
 
 /* ---------- groups (=layout.js) ---------- */
-.group { position: absolute; left: 20px; right: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-xl); padding: 12px 16px 16px; contain: layout paint; }
+.group { position: absolute; left: 20px; right: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-xl); padding: 12px 16px 16px; contain: layout paint; container-type: inline-size; }
 .ghead { height: 40px; margin-bottom: 10px; display: flex; align-items: center; gap: 14px; min-width: 0; }
-.gtitle { margin: 0; font: 600 15px var(--font-display); white-space: nowrap; }
-.gsub { color: var(--text-2); white-space: nowrap; }
-.greclaim { margin-left: auto; color: var(--text-2); white-space: nowrap; }
+.gtitle { margin: 0; font: 600 15px var(--font-display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.gsub { color: var(--text-2); white-space: nowrap; flex: none; }
+.greclaim { margin-left: auto; color: var(--text-2); white-space: nowrap; flex: none; }
 .greclaim strong { color: var(--text); font-weight: 600; font-size: 14px; }
+.gactions { display: flex; gap: 2px; flex: none; }
+.gactions .btn:disabled { opacity: .4; }
+/* a narrow card drops the least needed header text first */
+@container (max-width: 660px) { .gmatch { display: none; } }
+@container (max-width: 500px) { .greclaim-l { display: none; } }
 .tiles { display: grid; gap: 12px; }
 
 /* ---------- tile (=layout.js) ---------- */
@@ -177,6 +189,10 @@ select option { background: var(--surface); color: var(--text); }
 .chip.best { background: var(--accent-soft); color: var(--accent-soft-text); font-weight: 600; }
 .chip.best::before { content: "\25B2"; font-size: 8px; margin-right: 4px; vertical-align: 1px; }
 .chip.quiet { background: transparent; padding: 0 2px; color: var(--text-3); }
+.chip.exact { background: var(--exact-bg); color: var(--exact-fg); box-shadow: inset 0 0 0 1px var(--exact-br); font-weight: 600; }
+.thumb.unreadable { cursor: default; }
+.thumb.no-preview .sprite { padding-top: 24px; } /* clear the badge row */
+.thumb.unreadable .sprite span { max-width: 80%; text-align: center; color: var(--text-2); }
 .cutline { height: 20px; line-height: 20px; font-size: 12px; color: var(--cut-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .player-wrap, .player-fallback { position: absolute; inset: 0; background: #000; z-index: 2; }
@@ -217,7 +233,8 @@ select option { background: var(--surface); color: var(--text); }
 .bar.indeterminate b { width: 30% !important; position: absolute; animation: slide 1.3s ease-in-out infinite; }
 @keyframes slide { from { left: -30%; } to { left: 100%; } }
 .bar-meta { display: flex; color: var(--text-3); font-size: 12px; margin-top: 6px; }
-.bar-meta span + span { margin-left: auto; }
+.bar-meta .online { margin-left: 16px; color: var(--text-2); }
+.bar-meta .bytes { margin-left: auto; }
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .stat-box { background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
 .stat-box > span { color: var(--text-3); font-size: 12px; }

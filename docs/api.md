@@ -34,21 +34,32 @@ the main agent.
 
 ```ts
 type Theme = "dark" | "light" | "system";
-type Criterion =
-  | "smaller_size" | "larger_size" | "lower_resolution" | "higher_resolution"
-  | "shorter_duration" | "longer_duration" | "older_date" | "newer_date"
-  | "lower_bitrate" | "higher_bitrate";
-// The UI label is "Delete files with <label>". The labels, in this order:
-// "Smaller file size", "Larger file size", "Lower resolution",
-// "Higher resolution", "Shorter duration", "Longer duration", "Older date",
-// "Newer date", "Lower bit rate", "Higher bit rate".
+type KeepRule =
+  | "largest_file" | "smallest_file" | "highest_resolution" | "lowest_resolution"
+  | "longest" | "shortest" | "newest" | "oldest"
+  | "highest_bitrate" | "lowest_bitrate" | "prefer_folder";
+// The UI reads "Keep: <label>" with an Auto-select button. The labels, in
+// this order: "Largest file", "Smallest file", "Highest resolution",
+// "Lowest resolution", "Longest", "Shortest", "Newest", "Oldest",
+// "Highest bit rate", "Lowest bit rate", "Prefer a folder…".
+// Each group keeps exactly one member; a tie goes to the lowest member index.
+// "prefer_folder" keeps the first member (member order) inside the chosen
+// folder (case-insensitive prefix on a path-separator boundary), else member 0.
 
 interface Settings {
   threshold: number;        // integer 60..100, default 90
   recursive: boolean;       // default true
   useCache: boolean;        // default true
   findCutCopies: boolean;   // default false
-  autoselect: Criterion;    // default "smaller_size"
+  keepRule: KeepRule;       // default "largest_file". "prefer_folder" is never stored:
+                            // saving it keeps the previously stored rule.
+                            // An old settings file's "autoselect" value is mapped:
+                            // smaller_size→largest_file, larger_size→smallest_file,
+                            // lower_resolution→highest_resolution, higher_resolution→lowest_resolution,
+                            // shorter_duration→longest, longer_duration→shortest,
+                            // older_date→newest, newer_date→oldest,
+                            // lower_bitrate→highest_bitrate, higher_bitrate→lowest_bitrate.
+  tileSize: number;         // integer 200..480, step 10, default 340: the largest tile width (CSS px)
   theme: Theme;             // default "dark"
   ffmpegDir: string;        // "" = auto (exe folder, then PATH)
   sort: "space" | "files" | "match" | "path";   // default "space"
@@ -83,6 +94,7 @@ interface Progress {                 // event "scan://progress", at most 10 per 
   filesPerSec: number; mbPerSec: number;
   etaSecs: number | null;            // null when it is not yet known
   errors: number;                    // the running count of unreadable files
+  skipped: number;                   // online-only (cloud placeholder) files skipped so far
 }
 
 interface ScanFinished {             // event "scan://finished"
@@ -98,6 +110,7 @@ interface Summary {
   reclaimableBytes: number;
   errors: number;
   skippedSameFile: number;
+  skippedOnline: number; // online-only (cloud placeholder) files, never read
   cacheHits: number;
   elapsedSecs: number;
 }
@@ -132,6 +145,9 @@ interface Member {
   thumbFrames: number;             // frames in the sprite (16)
   mediaUrl: string;                // a URL for <video>, see "Media"
   playable: boolean;               // a hint only: the container and codec are ones WebView2 usually plays
+  readable: boolean;               // false: ffprobe cannot read it; it is in the group only as a
+                                   // byte-identical copy. Then duration, width, height, fps and bitRate
+                                   // are 0, the codecs are "", playable is false and thumbUrl gives 404.
 }
 
 interface Group {
@@ -145,8 +161,9 @@ interface Results {
   threshold: number;
   groups: Group[];            // sorted by Settings.sort, server side
   totalReclaimableBytes: number;
-  undoAvailable: boolean;
-  undoCount: number;          // the files in the last recycled batch
+  undoAvailable: boolean;     // undoDepth > 0
+  undoDepth: number;          // recycle batches that Undo can restore, most recent first
+  undoCount: number;          // the files in the batch the next Undo restores (0 when none)
   errorCount: number;
 }
 
@@ -164,13 +181,14 @@ interface ScanError {
 | `get_app_state` | — | `AppState` | Called at startup. |
 | `save_settings` | `{ settings: Settings }` | `Settings` | The backend validates the values and returns the normalised settings. It also applies `theme` to the native window (the title bar). |
 | `pick_folders` | — | `string[]` | A native folder dialog with multi-select. Cancel returns `[]`. |
+| `pick_folder` | — | `string \| null` | A native dialog for one folder (for "Prefer a folder…"). Cancel returns `null`. |
 | `normalize_dropped` | `{ paths: string[] }` | `string[]` | A dropped file maps to its folder. Only folders that exist are returned, with duplicates removed. |
 | `start_scan` | `{ folders: string[], recursive: boolean, useCache: boolean, findCutCopies: boolean, threshold: number }` | `null` | Returns at once. The scan reports through the events. It rejects when a scan is already running or ffmpeg is missing. |
 | `cancel_scan` | — | `null` | `scan://finished` then comes with `status: "cancelled"`. |
 | `get_results` | `{ threshold: number, sort: string }` | `Results` | A regroup from the stored fingerprints, with no decoding: fast (≤ 200 ms for 1,000 videos). |
-| `autoselect` | `{ criterion: Criterion, threshold: number }` | `number[]` | The videoIds to tick. Each group keeps exactly one member. |
-| `recycle` | `{ ids: number[] }` | `{ recycled: number, freedBytes: number, refused: {path: string, reason: string}[], results: Results }` | Files go only to the Recycle Bin. A file that cannot be recycled is refused, never deleted. The recycled files leave the results, and a group with fewer than 2 members is dropped. |
-| `undo_recycle` | — | `{ restored: number, failed: {path: string, reason: string}[], results: Results }` | Restores the last batch only. It stays available until the next scan. |
+| `autoselect` | `{ rule: KeepRule, folder: string \| null, threshold: number }` | `number[]` | The videoIds to tick. Each group keeps exactly one member. `folder` is used by `prefer_folder` only (the UI gets it from `pick_folder` first). |
+| `recycle` | `{ ids: number[] }` | `{ recycled: number, freedBytes: number, refused: {path: string, reason: string}[], results: Results }` | Files go only to the Recycle Bin. A file that cannot be recycled is refused, never deleted: also a file the shell would delete permanently because it is too big for the volume's Recycle Bin or the bin is turned off (`NukeOnDelete`). The recycled files leave the results, and a group with fewer than 2 members is dropped. A recycle that moves at least one file pushes one undo batch. |
+| `undo_recycle` | — | `{ restored: number, failed: {path: string, reason: string}[], results: Results }` | Restores the most recent batch and pops it; call again for the batch before. Rejects when `undoDepth` is 0. The stack lasts until the next scan. |
 | `open_file` | `{ id: number }` | `null` | Opens the file in the default player. |
 | `reveal_file` | `{ id: number }` | `null` | Opens Explorer with the file selected. |
 | `copy_text` | `{ text: string }` | `null` | Copies the text to the clipboard. |

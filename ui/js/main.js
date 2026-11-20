@@ -15,8 +15,8 @@ let results = null;
 const saveSettings = debounce(async () => {
   try {
     const s = await invoke("save_settings", { settings: { ...state.settings } });
-    // keep values the user changed while the save was in flight
-    set({ settings: { ...s, threshold: state.settings.threshold } });
+    // keep values the user changed while the save was in flight (the two sliders)
+    set({ settings: { ...s, threshold: state.settings.threshold, tileSize: state.settings.tileSize ?? s.tileSize } });
   } catch (e) { toast({ kind: "error", text: `Could not save the settings: ${errText(e)}` }); }
 }, 300);
 
@@ -84,7 +84,7 @@ const app = {
         findCutCopies: s.findCutCopies, threshold: s.threshold,
       });
       state.ticked.clear();
-      set({ scanning: true, progress: null, scanCut: s.findCutCopies, results: null, filter: "", focus: null });
+      set({ scanning: true, progress: null, scanCut: s.findCutCopies, results: null, filter: "", focus: null, lastSummary: null });
       results.clearFilterInput();
     } catch (e) { toast({ kind: "error", text: `The scan did not start: ${errText(e)}` }); }
   },

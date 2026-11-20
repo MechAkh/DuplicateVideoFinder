@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use dvf_core::cache::Cache;
 use dvf_core::{ScanAbort, ScanEnv, ScanOptions, Session};
 use dvf_cut::AudioCutFinder;
-use dvf_logic::Criterion;
+use dvf_logic::KeepRule;
 use dvf_logic::settings::{self, SortKey, THRESHOLD_MAX, THRESHOLD_MIN, Theme};
 use dvf_model::{CancelToken, CutFinder, Phase, Progress};
-use dvf_shell::RecycleReport;
+use dvf_shell::{RecycleReport, RecycledItem, RestoreReport};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
@@ -67,9 +67,9 @@ fn cache_stats(st: &AppState) -> CacheStatsDto {
 
 fn results_now(st: &AppState) -> Results {
     let (threshold, sort) = st.view();
-    let undo = st.undo_count();
+    let (depth, count) = st.undo_info();
     let s = st.session();
-    api::build_results(s.as_ref(), threshold, sort, undo)
+    api::build_results(s.as_ref(), threshold, sort, depth, count)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -157,7 +157,8 @@ pub fn fill_specs(s: &Session, threshold: f32, sort: SortKey) -> Vec<SpriteSpec>
     let mut out = Vec::new();
     for g in s.groups(threshold, sort) {
         for m in &g.members {
-            if !seen.insert(m.video) {
+            // An unreadable file has no sprite to make.
+            if !seen.insert(m.video) || !s.is_readable(m.video) {
                 continue;
             }
             if let Some(v) = s.videos.get(m.video as usize) {
@@ -219,7 +220,8 @@ pub async fn save_settings(
     settings: serde_json::Value,
 ) -> Result<settings::Settings, String> {
     let st = state.inner().clone();
-    let s = settings::parse(&settings.to_string());
+    // "prefer_folder" is never stored: it keeps the rule saved before.
+    let s = settings::parse_update(&settings.to_string(), &st.settings());
     let theme = s.theme;
     let saved = blocking(move || {
         let old_dir = st.settings().ffmpeg_dir.clone();
@@ -259,6 +261,23 @@ pub async fn pick_folders(app: AppHandle, window: WebviewWindow) -> Result<Vec<S
     .await
 }
 
+/// One folder, for "Prefer a folder…". Cancel gives None.
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle, window: WebviewWindow) -> Result<Option<String>, String> {
+    blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("Prefer a folder")
+            .blocking_pick_folder();
+        Ok(picked
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn normalize_dropped(paths: Vec<String>) -> Result<Vec<String>, String> {
     blocking(move || Ok(normalize_dropped_paths(&paths))).await
@@ -287,10 +306,8 @@ pub async fn start_scan(
     if scan.is_some() {
         return Err("A scan is already running.".into());
     }
-    // A new scan clears the session, the Undo record and the thumb queue.
-    *st.session_mut() = None;
-    *st.undo() = None;
-    st.thumbs.cancel_all();
+    // A new scan clears the session, the Undo stack and the thumb queue.
+    st.reset_for_scan();
 
     let cancel = CancelToken::new();
     let opts = ScanOptions {
@@ -403,16 +420,18 @@ pub async fn get_results(
 #[tauri::command]
 pub async fn autoselect(
     state: State<'_, Shared>,
-    criterion: Criterion,
+    rule: KeepRule,
+    folder: Option<String>,
     threshold: f64,
 ) -> Result<Vec<u32>, String> {
     let st = state.inner().clone();
     let t = clamp_threshold(threshold);
     blocking(move || {
+        let folder = folder.map(PathBuf::from);
         Ok(st
             .session()
             .as_ref()
-            .map_or_else(Vec::new, |s| s.autoselect(t, criterion)))
+            .map_or_else(Vec::new, |s| s.autoselect(t, rule, folder.as_deref())))
     })
     .await
 }
@@ -465,15 +484,14 @@ pub fn recycle_blocking(
         reason: r.clone(),
     }));
     let recycled = report.recycled.len() as u32;
-    if !report.recycled.is_empty() {
-        *st.undo() = Some(UndoRecord {
-            report: RecycleReport {
-                recycled: report.recycled,
-                refused: Vec::new(),
-            },
-            records,
-        });
-    }
+    // One batch per recycle that moved a file (an empty one is not pushed).
+    st.undo().push(UndoRecord {
+        report: RecycleReport {
+            recycled: report.recycled,
+            refused: Vec::new(),
+        },
+        records,
+    });
     Ok(RecycleResult {
         recycled,
         freed_bytes: freed,
@@ -482,37 +500,45 @@ pub fn recycle_blocking(
     })
 }
 
+pub const NOTHING_TO_UNDO: &str = "Nothing to undo.";
+
+/// The undo: pops the most recent batch and gives it to `restorer` (dvf_shell::restore).
+/// The restorer is injected for the tests.
+pub fn undo_blocking(
+    st: &AppState,
+    restorer: impl FnOnce(&[RecycledItem]) -> RestoreReport,
+) -> Result<UndoResult, String> {
+    let Some(undo) = st.undo().pop() else {
+        return Err(NOTHING_TO_UNDO.into());
+    };
+    let rr = restorer(&undo.report.recycled);
+    let back: HashSet<&Path> = rr.restored.iter().map(PathBuf::as_path).collect();
+    let records: Vec<_> = undo
+        .records
+        .into_iter()
+        .filter(|r| back.contains(r.file.path.as_path()))
+        .collect();
+    if let Some(s) = st.session_mut().as_mut() {
+        s.put_back(records);
+    }
+    Ok(UndoResult {
+        restored: rr.restored.len() as u32,
+        failed: rr
+            .failed
+            .iter()
+            .map(|(p, r)| Refusal {
+                path: p.to_string_lossy().into_owned(),
+                reason: r.clone(),
+            })
+            .collect(),
+        results: results_now(st),
+    })
+}
+
 #[tauri::command]
 pub async fn undo_recycle(state: State<'_, Shared>) -> Result<UndoResult, String> {
     let st = state.inner().clone();
-    blocking(move || {
-        let Some(undo) = st.undo().take() else {
-            return Err("Nothing to undo.".into());
-        };
-        let rr = dvf_shell::restore(&undo.report.recycled);
-        let back: HashSet<&Path> = rr.restored.iter().map(PathBuf::as_path).collect();
-        let records: Vec<_> = undo
-            .records
-            .into_iter()
-            .filter(|r| back.contains(r.file.path.as_path()))
-            .collect();
-        if let Some(s) = st.session_mut().as_mut() {
-            s.put_back(records);
-        }
-        Ok(UndoResult {
-            restored: rr.restored.len() as u32,
-            failed: rr
-                .failed
-                .iter()
-                .map(|(p, r)| Refusal {
-                    path: p.to_string_lossy().into_owned(),
-                    reason: r.clone(),
-                })
-                .collect(),
-            results: results_now(&st),
-        })
-    })
-    .await
+    blocking(move || undo_blocking(&st, dvf_shell::restore)).await
 }
 
 /// The path of an active video, or a clear error.
@@ -699,6 +725,129 @@ mod tests {
         assert!(g.pass(Phase::Fingerprinting, t0 + Duration::from_millis(60)));
         assert!(!g.pass(Phase::Fingerprinting, t0 + Duration::from_millis(100)));
         assert!(g.pass(Phase::Fingerprinting, t0 + Duration::from_millis(160)));
+    }
+
+    /// A fake recycler: every path "moves" to the bin (nothing is touched).
+    fn fake_recycle(paths: &[PathBuf]) -> RecycleReport {
+        RecycleReport {
+            recycled: paths
+                .iter()
+                .map(|p| RecycledItem::for_tests(p.clone(), 10))
+                .collect(),
+            refused: Vec::new(),
+        }
+    }
+
+    /// A fake restorer: every item comes back; the order is recorded.
+    fn fake_restore(
+        log: &RefCell<Vec<Vec<PathBuf>>>,
+    ) -> impl FnOnce(&[RecycledItem]) -> RestoreReport {
+        move |items| {
+            let paths: Vec<PathBuf> = items.iter().map(|i| i.original.clone()).collect();
+            log.borrow_mut().push(paths.clone());
+            RestoreReport {
+                restored: paths,
+                failed: Vec::new(),
+            }
+        }
+    }
+
+    fn four_files(d: &TempDir) -> (AppState, Vec<PathBuf>) {
+        let paths: Vec<PathBuf> = ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]
+            .iter()
+            .map(|n| d.path().join(n))
+            .collect();
+        for p in &paths {
+            std::fs::write(p, b"0123456789").unwrap();
+        }
+        let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let (session, _) = session_with(&refs);
+        (state_with(d.path(), session), paths)
+    }
+
+    #[test]
+    fn undo_stack_pops_most_recent_first() {
+        let d = TempDir::new("undostack");
+        let (st, paths) = four_files(&d);
+        let r1 = recycle_blocking(&st, &[1], fake_recycle).unwrap();
+        assert_eq!(r1.results.undo_depth, 1);
+        assert_eq!(r1.results.undo_count, 1);
+        let r2 = recycle_blocking(&st, &[2, 3], fake_recycle).unwrap();
+        assert_eq!(r2.results.undo_depth, 2);
+        assert_eq!(r2.results.undo_count, 2);
+        assert!(r2.results.undo_available);
+        assert!(!st.session().as_ref().unwrap().is_video_active(2));
+
+        let log = RefCell::new(Vec::new());
+        let u = undo_blocking(&st, fake_restore(&log)).unwrap();
+        assert_eq!(u.restored, 2);
+        assert_eq!(u.results.undo_depth, 1);
+        assert_eq!(u.results.undo_count, 1);
+        assert!(st.session().as_ref().unwrap().is_video_active(2));
+        assert!(!st.session().as_ref().unwrap().is_video_active(1));
+        let u = undo_blocking(&st, fake_restore(&log)).unwrap();
+        assert_eq!(u.restored, 1);
+        assert_eq!(u.results.undo_depth, 0);
+        assert_eq!(u.results.undo_count, 0);
+        assert!(!u.results.undo_available);
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                vec![paths[2].clone(), paths[3].clone()],
+                vec![paths[1].clone()]
+            ]
+        );
+        assert!(st.session().as_ref().unwrap().is_video_active(1));
+    }
+
+    #[test]
+    fn undo_stack_empty_recycle_pushes_nothing() {
+        let d = TempDir::new("undoempty");
+        let (st, _) = four_files(&d);
+        recycle_blocking(&st, &[0], fake_recycle).unwrap();
+        // A recycle that moves nothing (all refused by the shell) pushes no batch.
+        let r = recycle_blocking(&st, &[1], |paths| RecycleReport {
+            recycled: Vec::new(),
+            refused: paths
+                .iter()
+                .map(|p| (p.clone(), "no".to_string()))
+                .collect(),
+        })
+        .unwrap();
+        assert_eq!(r.recycled, 0);
+        assert_eq!(r.results.undo_depth, 1);
+        assert_eq!(r.results.undo_count, 1);
+        // A recycle of an unknown id never reaches the shell and pushes nothing.
+        let r = recycle_blocking(&st, &[99], |_| panic!("recycler called")).unwrap();
+        assert_eq!(r.results.undo_depth, 1);
+    }
+
+    #[test]
+    fn undo_stack_cleared_by_new_scan() {
+        let d = TempDir::new("undoscan");
+        let (st, _) = four_files(&d);
+        recycle_blocking(&st, &[0], fake_recycle).unwrap();
+        recycle_blocking(&st, &[1], fake_recycle).unwrap();
+        assert_eq!(st.undo_info(), (2, 1));
+        st.reset_for_scan();
+        assert_eq!(st.undo_info(), (0, 0));
+        assert!(st.session().is_none());
+        let r = results_now(&st);
+        assert!(!r.undo_available);
+        assert_eq!(r.undo_depth, 0);
+    }
+
+    #[test]
+    fn undo_rejects_at_depth_0() {
+        let d = TempDir::new("undozero");
+        let (st, _) = four_files(&d);
+        let r = undo_blocking(&st, |_| panic!("restorer called"));
+        assert_eq!(r.err().as_deref(), Some(NOTHING_TO_UNDO));
+        recycle_blocking(&st, &[0], fake_recycle).unwrap();
+        let log = RefCell::new(Vec::new());
+        undo_blocking(&st, fake_restore(&log)).unwrap();
+        let r = undo_blocking(&st, |_| panic!("restorer called"));
+        assert_eq!(r.err().as_deref(), Some(NOTHING_TO_UNDO));
     }
 
     #[test]

@@ -94,18 +94,20 @@ export function createTile(m, gi, mi, ctx) {
   const frames = Math.max(1, m.thumbFrames | 0);
   const poster = posterIndex(frames);
   const ticked = ctx.ticked(m.id);
+  // readable: false = ffprobe cannot read it; it is here only as a byte-identical copy
+  const readable = m.readable !== false;
 
   const sprite = h("div", { class: "sprite" });
   const scrubBar = h("b");
   const tickBox = h("span", { class: "tick", "aria-hidden": "true" }, icon("check", 14));
-  const thumb = h("div", { class: "thumb", style: { height: `${mx.thumbH}px` } },
+  const thumb = h("div", { class: `thumb${readable ? "" : " no-preview unreadable"}`, style: { height: `${mx.thumbH}px` } },
     sprite,
     relationBadge(m),
     tickBox,
-    h("span", { class: "dur" }, formatDuration(m.duration)),
-    h("span", { class: "scrub", "aria-hidden": "true" }, scrubBar));
+    readable ? h("span", { class: "dur" }, formatDuration(m.duration)) : null,
+    readable ? h("span", { class: "scrub", "aria-hidden": "true" }, scrubBar) : null);
 
-  // thumbnails: probe first, placeholder on a failure (404)
+  // thumbnails: probe first, placeholder on a failure (404). An unreadable file has no sprite.
   const st = probes.get(m.thumbUrl);
   const apply = (res) => {
     if (res === "ok") {
@@ -119,11 +121,12 @@ export function createTile(m, gi, mi, ctx) {
       sprite.replaceChildren(h("span", null, icon("film", 22), "No preview"));
     }
   };
-  if (st === "ok" || st === "fail") apply(st);
+  if (!readable) sprite.replaceChildren(h("span", null, icon("film", 22), "FFmpeg cannot read this file"));
+  else if (st === "ok" || st === "fail") apply(st);
   else { thumb.classList.add("loading"); probe(m.thumbUrl).then((r) => { if (tile.isConnected) apply(r); }); }
 
   thumb.addEventListener("pointermove", (e) => {
-    if (thumb.classList.contains("no-preview") || tile.classList.contains("is-playing")) return;
+    if (!readable || thumb.classList.contains("no-preview") || tile.classList.contains("is-playing")) return;
     const r = thumb.getBoundingClientRect();
     const x = Math.min(Math.max(0, e.clientX - r.left), r.width - 1);
     const i = Math.min(frames - 1, Math.floor((x / r.width) * frames));
@@ -139,7 +142,10 @@ export function createTile(m, gi, mi, ctx) {
   const capW = ctx.mx.tileW - 2 * L.tileBorder - 24;
   const res = `${m.width}×${m.height}`;
   const br = formatBitRate(m.bitRate);
-  const chips = h("div", { class: "chips" },
+  const chips = !readable
+    ? h("div", { class: "chips" },
+      h("span", { class: "chip exact", title: "Byte-identical to the other files of this group. FFmpeg cannot read it, so it has no video details." }, "Exact copy"))
+    : h("div", { class: "chips" },
     h("span", { class: `chip${m.bestResolution ? " best" : ""}`, title: m.bestResolution ? "Highest resolution in this group" : "Resolution" },
       m.bestResolution ? h("span", { class: "sr" }, "Highest resolution ") : null, res),
     br ? h("span", { class: `chip${m.bestBitRate ? " best" : ""}`, title: m.bestBitRate ? "Highest bit rate in this group" : "Bit rate" },
@@ -157,7 +163,7 @@ export function createTile(m, gi, mi, ctx) {
     class: `tile${ticked ? " ticked" : ""}`,
     role: "checkbox",
     "aria-checked": ticked ? "true" : "false",
-    "aria-label": `${m.name}, ${m.folder}, ${formatSize(m.size)}`,
+    "aria-label": `${m.name}, ${m.folder}, ${formatSize(m.size)}${readable ? "" : ", FFmpeg cannot read this file"}`,
     tabindex: "-1",
     style: { width: `${mx.tileW}px`, height: `${ctx.tileH}px` },
     dataset: { id: String(m.id), g: String(gi), m: String(mi) },
@@ -169,6 +175,7 @@ export function createTile(m, gi, mi, ctx) {
   thumb.addEventListener("click", (e) => {
     if (e.target.closest(".tick")) return;
     ctx.focusTile(tile);
+    if (!readable) return; // no playback: double-click still opens it in the default player
     clearTimeout(clickTimer);
     clickTimer = setTimeout(() => play(tile, m, ctx), 230);
   });

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use dvf_media::FfmpegTools;
 use dvf_model::{
     AudioFp, CancelToken, CutFinder, Edge, ErrorKind, FileEntry, MediaError, MediaInfo, Phase,
-    Progress, Relation, ScanError, VideoRecord, VisualFp,
+    Progress, Relation, SAMPLE_COUNT, ScanError, VideoRecord, VisualFp,
 };
 
 use crate::cache::{self, Cache, Key, Row};
@@ -133,6 +133,7 @@ impl<'a> Reporter<'a> {
                     mb_per_sec: 0.0,
                     eta_secs: None,
                     errors: 0,
+                    skipped: 0,
                 },
                 last_emit: None,
                 phase_start: now,
@@ -468,6 +469,29 @@ type FpResult = Result<(MediaInfo, VisualFp), MediaError>;
 /// A compared pair of unique contents with its similarity.
 type Scored = (u32, u32, f32);
 
+/// The record parts of a file that ffprobe or the fingerprint cannot read: all zero,
+/// no codecs and no samples, so it can never be compared or match anything.
+fn unreadable_parts() -> (MediaInfo, VisualFp) {
+    (
+        MediaInfo {
+            duration: 0.0,
+            width: 0,
+            height: 0,
+            rotation: 0,
+            video_codec: String::new(),
+            fps: 0.0,
+            bit_rate: 0,
+            has_audio: false,
+            audio_codec: None,
+            container: String::new(),
+        },
+        VisualFp {
+            samples: vec![None; SAMPLE_COUNT],
+            crop: dvf_model::CropBox::FULL,
+        },
+    )
+}
+
 fn scan_error(path: &Path, e: &MediaError) -> ScanError {
     ScanError {
         path: path.to_path_buf(),
@@ -506,6 +530,9 @@ pub(crate) fn scan_with(
         })
     });
     check(cancel)?;
+    if disc.skipped_online > 0 {
+        rep.update(|p| p.skipped = disc.skipped_online);
+    }
     for e in disc.errors {
         add_error(e);
     }
@@ -735,6 +762,9 @@ pub(crate) fn scan_with(
     // The records, in path order; ids follow that order.
     let mut content_of_file: Vec<Option<usize>> = vec![None; files.len()];
     let mut media_of: Vec<Option<(MediaInfo, VisualFp)>> = Vec::with_capacity(contents.len());
+    // A byte-identical set (2 or more files) that cannot be read still forms an exact group:
+    // its members stay in the errors and get zeroed records that are never compared.
+    let mut unreadable_content = vec![false; contents.len()];
     for (ci, c) in contents.iter().enumerate() {
         match lock(&results[ci]).take() {
             Some(Ok(mv)) => {
@@ -750,7 +780,15 @@ pub(crate) fn scan_with(
                 for &i in &c.members {
                     add_error(scan_error(&files[i].path, &e));
                 }
-                media_of.push(None);
+                if c.members.len() >= 2 && c.full.is_some() {
+                    for &i in &c.members {
+                        content_of_file[i] = Some(ci);
+                    }
+                    unreadable_content[ci] = true;
+                    media_of.push(Some(unreadable_parts()));
+                } else {
+                    media_of.push(None);
+                }
             }
             None => {
                 check(cancel)?;
@@ -759,6 +797,7 @@ pub(crate) fn scan_with(
         }
     }
     let mut videos: Vec<VideoRecord> = Vec::new();
+    let mut unreadable_ids: Vec<u32> = Vec::new();
     let mut content_videos: Vec<Vec<u32>> = vec![Vec::new(); contents.len()];
     for (i, f) in files.iter().enumerate() {
         let Some(ci) = content_of_file[i] else {
@@ -767,6 +806,9 @@ pub(crate) fn scan_with(
         let (m, v) = media_of[ci].as_ref().expect("a content with a result");
         let id = videos.len() as u32;
         content_videos[ci].push(id);
+        if unreadable_content[ci] {
+            unreadable_ids.push(id);
+        }
         videos.push(VideoRecord {
             id,
             file: f.clone(),
@@ -776,10 +818,12 @@ pub(crate) fn scan_with(
             audio: None,
         });
     }
-    // The unique contents with a fingerprint, as (content index, its first video).
+    // The unique contents with a fingerprint, as (content index, its first video). An
+    // unreadable set has none: it takes part only through its exact edges.
     let uniq: Vec<(usize, u32)> = content_videos
         .iter()
         .enumerate()
+        .filter(|&(ci, _)| !unreadable_content[ci])
         .filter_map(|(ci, v)| v.first().map(|&id| (ci, id)))
         .collect();
 
@@ -1034,8 +1078,10 @@ pub(crate) fn scan_with(
     let mut errors = errors.into_inner().unwrap_or_else(|e| e.into_inner());
     errors.sort_by(|a, b| a.path.cmp(&b.path).then(a.message.cmp(&b.message)));
     let mut session = Session::new(videos, edges);
+    session.set_unreadable(&unreadable_ids);
     session.errors = errors;
     session.skipped_same_file = disc.skipped_same_file;
+    session.skipped_online = disc.skipped_online;
     session.cache_hits = cache_hits;
     session.decoded = decoded.into_inner();
     session.elapsed_secs = start.elapsed().as_secs_f64();

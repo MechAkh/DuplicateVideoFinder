@@ -21,7 +21,7 @@ export class GroupList {
    * scroller: the scrolling element. ctx: tile callbacks (see tile.js),
    * without mx / hasCut / refDuration, which the list adds.
    */
-  constructor(scroller, ctx) {
+  constructor(scroller, ctx, tileMax) {
     this.scroller = scroller;
     this.ctx = ctx;
     this.spacer = h("div", { class: "glist-spacer" });
@@ -30,8 +30,10 @@ export class GroupList {
     this.offsets = new Float64Array(1);
     this.heights = new Float64Array(0);
     this.rendered = new Map(); // index -> element
-    this.mx = metricsFor(scroller.clientWidth || 800);
+    this.tileMax = tileMax;
+    this.mx = metricsFor(scroller.clientWidth || 800, tileMax);
     this.raf = 0;
+    this.sizeRaf = 0;
     scroller.addEventListener("scroll", () => this.schedule(), { passive: true });
     this.ro = new ResizeObserver(() => this.onResize());
     this.ro.observe(scroller);
@@ -74,11 +76,34 @@ export class GroupList {
   onResize() {
     const w = this.scroller.clientWidth;
     if (!w || w === this.mx.listWidth) { this.schedule(); return; }
-    // anchor: the group at the top of the viewport, and how far into it we are
+    this.remeasure(w);
+  }
+
+  /** The largest tile width changed (the toolbar slider): recompute every height, at most once a frame. */
+  setTileMax(v) {
+    if (v === this.tileMax) return;
+    this.tileMax = v;
+    if (this.sizeRaf) return;
+    this.sizeRaf = requestAnimationFrame(() => {
+      this.sizeRaf = 0;
+      const w = this.scroller.clientWidth || this.mx.listWidth;
+      if (w === this.mx.listWidth && this.tileMax === this.mx.tileMax) return;
+      this.remeasure(w);
+    });
+  }
+
+  /** New metrics; keep the group at the top of the viewport, and how far into it we are. */
+  remeasure(w) {
     const top = this.scroller.scrollTop;
     const i = this.indexAt(top);
     const frac = this.heights[i] ? (top - this.offsets[i]) / this.heights[i] : 0;
-    this.mx = metricsFor(w);
+    const before = this.mx;
+    this.mx = metricsFor(w, this.tileMax);
+    if (before.cols === this.mx.cols && before.tileW === this.mx.tileW && this.rendered.size) {
+      // the heights depend only on cols and tileW: nothing to rebuild
+      this.schedule();
+      return;
+    }
     this.clear();
     this.relayout();
     if (this.groups.length) this.scroller.scrollTop = this.offsets[i] + frac * this.heights[i];
@@ -127,11 +152,17 @@ export class GroupList {
     const hasCut = groupHasCut(g);
     const tileH = tileHeight(mx, hasCut);
     const minSim = Math.min(...g.members.map((m) => m.similarity));
+    const keepBest = h("button", { class: "btn quiet small gkeep", type: "button", title: "Tick every file except the Best copy" }, "Keep best only");
+    keepBest.addEventListener("click", () => this.ctx.keepBest(g));
+    const clearBtn = h("button", { class: "btn quiet small gclear", type: "button", title: "Untick every file in this group" }, "Clear");
+    clearBtn.addEventListener("click", () => this.ctx.clearGroup(g));
     const head = h("header", { class: "ghead" },
-      h("h3", { class: "gtitle" }, groupTitle(g)),
+      h("h3", { class: "gtitle", title: groupTitle(g) }, groupTitle(g)),
       h("span", { class: "gsub" }, plural(g.members.length, "file", "files")),
-      minSim < 100 ? h("span", { class: "gsub" }, `lowest match ${formatPercent(minSim)}`) : null,
-      h("span", { class: "greclaim" }, h("strong", null, formatSize(g.reclaimableBytes)), " reclaimable"));
+      minSim < 100 ? h("span", { class: "gsub gmatch" }, `lowest match ${formatPercent(minSim)}`) : null,
+      h("span", { class: "greclaim" }, h("strong", null, formatSize(g.reclaimableBytes)), h("span", { class: "greclaim-l" }, " reclaimable")),
+      h("span", { class: "gactions" }, keepBest, clearBtn));
+    this.syncHead(head, g, this.ctx.ticked);
     const ctx = { ...this.ctx, mx, hasCut, tileH, refDuration: g.members[0].duration };
     const tiles = h("div", { class: "tiles", role: "group", "aria-label": groupTitle(g),
       style: { gridTemplateColumns: `repeat(${Math.min(mx.cols, g.members.length)}, ${mx.tileW}px)` } },
@@ -146,9 +177,20 @@ export class GroupList {
 
   /** Update the tick state of the rendered tiles. */
   refreshTicks(isTicked) {
-    for (const el of this.rendered.values()) {
+    for (const [i, el] of this.rendered) {
       for (const t of el.querySelectorAll(".tile")) setTileTicked(t, isTicked(Number(t.dataset.id)));
+      this.syncHead(el.querySelector(".ghead"), this.groups[i], isTicked);
     }
+  }
+
+  /** Enable the header buttons only when they would change something. */
+  syncHead(head, g, isTicked) {
+    if (!head || !g) return;
+    const ms = g.members;
+    const anyTicked = ms.some((m) => isTicked(m.id));
+    const bestOnly = !isTicked(ms[0].id) && ms.slice(1).every((m) => isTicked(m.id));
+    head.querySelector(".gkeep").disabled = bestOnly;
+    head.querySelector(".gclear").disabled = !anyTicked;
   }
 
   tileEl(gi, mi) {

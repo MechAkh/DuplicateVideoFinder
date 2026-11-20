@@ -7,6 +7,7 @@
 //! All COM work runs on a thread this crate owns ([`on_sta`]), because the
 //! caller may be a worker thread with an unknown COM state.
 
+mod binlimit;
 mod open;
 mod recycle;
 mod reveal;

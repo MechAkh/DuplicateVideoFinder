@@ -101,6 +101,7 @@ pub struct ProgressDto {
     pub mb_per_sec: f64,
     pub eta_secs: Option<f64>,
     pub errors: u32,
+    pub skipped: u32,
 }
 
 impl From<&Progress> for ProgressDto {
@@ -115,6 +116,7 @@ impl From<&Progress> for ProgressDto {
             mb_per_sec: finite(p.mb_per_sec),
             eta_secs: p.eta_secs.filter(|e| e.is_finite()),
             errors: p.errors,
+            skipped: p.skipped,
         }
     }
 }
@@ -132,6 +134,7 @@ pub struct Summary {
     pub reclaimable_bytes: u64,
     pub errors: u64,
     pub skipped_same_file: u64,
+    pub skipped_online: u64,
     pub cache_hits: u64,
     pub elapsed_secs: f64,
 }
@@ -178,6 +181,8 @@ pub struct MemberDto {
     pub thumb_frames: u32,
     pub media_url: String,
     pub playable: bool,
+    /// False for a file that ffprobe cannot read (a byte-identical copy only).
+    pub readable: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -196,6 +201,7 @@ pub struct Results {
     pub groups: Vec<GroupDto>,
     pub total_reclaimable_bytes: u64,
     pub undo_available: bool,
+    pub undo_depth: u32,
     pub undo_count: u32,
     pub error_count: u32,
 }
@@ -289,7 +295,7 @@ fn round1(x: f32) -> f64 {
     (f64::from(x) * 10.0).round() / 10.0
 }
 
-fn member_dto(v: &VideoRecord, m: &dvf_model::Member) -> MemberDto {
+fn member_dto(v: &VideoRecord, m: &dvf_model::Member, readable: bool) -> MemberDto {
     let path = &v.file.path;
     let name = path
         .file_name()
@@ -327,7 +333,7 @@ fn member_dto(v: &VideoRecord, m: &dvf_model::Member) -> MemberDto {
         width: v.media.width,
         height: v.media.height,
         duration: v.media.duration,
-        playable: playable(&container, &v.media.video_codec, audio_codec.as_deref()),
+        playable: readable && playable(&container, &v.media.video_codec, audio_codec.as_deref()),
         video_codec: v.media.video_codec.clone(),
         audio_codec,
         fps: finite(v.media.fps),
@@ -341,6 +347,7 @@ fn member_dto(v: &VideoRecord, m: &dvf_model::Member) -> MemberDto {
         thumb_url: format!("{THUMB_BASE}{}", v.id),
         thumb_frames: SAMPLE_COUNT as u32,
         media_url: format!("{MEDIA_BASE}{}", v.id),
+        readable,
     }
 }
 
@@ -375,7 +382,11 @@ pub fn groups_dto(s: &Session, threshold: f32, sort: SortKey) -> Vec<GroupDto> {
             let mut members: Vec<MemberDto> = g
                 .members
                 .iter()
-                .filter_map(|m| s.videos.get(m.video as usize).map(|v| member_dto(v, m)))
+                .filter_map(|m| {
+                    s.videos
+                        .get(m.video as usize)
+                        .map(|v| member_dto(v, m, s.is_readable(m.video)))
+                })
                 .collect();
             mark_best(&mut members);
             GroupDto {
@@ -388,11 +399,13 @@ pub fn groups_dto(s: &Session, threshold: f32, sort: SortKey) -> Vec<GroupDto> {
         .collect()
 }
 
-/// The `Results` value. With no session it has no groups.
+/// The `Results` value. With no session it has no groups. `undo_depth` is the number of
+/// recycle batches on the Undo stack, `undo_count` the files of the top one.
 pub fn build_results(
     session: Option<&Session>,
     threshold: f32,
     sort: SortKey,
+    undo_depth: usize,
     undo_count: usize,
 ) -> Results {
     let groups = session.map_or_else(Vec::new, |s| groups_dto(s, threshold, sort));
@@ -400,7 +413,8 @@ pub fn build_results(
         threshold: f64::from(threshold),
         total_reclaimable_bytes: groups.iter().map(|g| g.reclaimable_bytes).sum(),
         groups,
-        undo_available: undo_count > 0,
+        undo_available: undo_depth > 0,
+        undo_depth: undo_depth as u32,
         undo_count: undo_count as u32,
         error_count: session.map_or(0, |s| s.errors.len() as u32),
     }
@@ -416,6 +430,7 @@ pub fn summary(s: &Session, threshold: f32, sort: SortKey) -> Summary {
         reclaimable_bytes: groups.iter().map(|g| s.reclaimable_bytes(g)).sum(),
         errors: s.errors.len() as u64,
         skipped_same_file: u64::from(s.skipped_same_file),
+        skipped_online: u64::from(s.skipped_online),
         cache_hits: u64::from(s.cache_hits),
         elapsed_secs: s.elapsed_secs,
     }
@@ -476,7 +491,7 @@ mod tests {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../tests/api_fixture.json")).unwrap();
         let s = crate::testutil::cut_session();
-        let r = build_results(Some(&s), 90.0, SortKey::Space, 0);
+        let r = build_results(Some(&s), 90.0, SortKey::Space, 0, 0);
         let got = serde_json::to_value(&r).unwrap();
         same_shape(&fixture, &got, "Results");
         // The values of this small case, too.
@@ -493,12 +508,50 @@ mod tests {
         assert_eq!(m[1]["thumbUrl"], "http://thumb.localhost/1");
         assert_eq!(m[1]["mediaUrl"], "http://media.localhost/1");
         assert_eq!(m[0]["mtime"], 1_700_000_000.0);
+        assert_eq!(m[0]["readable"], true);
 
         // An empty session gives no groups and the same top-level keys.
-        let empty = serde_json::to_value(build_results(None, 90.0, SortKey::Space, 2)).unwrap();
+        let empty = serde_json::to_value(build_results(None, 90.0, SortKey::Space, 3, 2)).unwrap();
         assert_eq!(empty["groups"].as_array().unwrap().len(), 0);
         assert_eq!(empty["undoAvailable"], true);
+        assert_eq!(empty["undoDepth"], 3);
         assert_eq!(empty["undoCount"], 2);
+        let none = serde_json::to_value(build_results(None, 90.0, SortKey::Space, 0, 0)).unwrap();
+        assert_eq!(none["undoAvailable"], false);
+    }
+
+    #[test]
+    fn unreadable_member_is_marked_and_not_playable() {
+        let mut s = crate::testutil::cut_session();
+        s.set_unreadable(&[1]);
+        let r = serde_json::to_value(build_results(Some(&s), 90.0, SortKey::Space, 0, 0)).unwrap();
+        let m = &r["groups"][0]["members"];
+        assert_eq!(m[0]["readable"], true);
+        assert_eq!(m[1]["readable"], false);
+        assert_eq!(m[1]["playable"], false);
+    }
+
+    #[test]
+    fn progress_and_summary_carry_the_skipped_online_count() {
+        let p = Progress {
+            phase: Phase::Discovering,
+            done: 0,
+            total: 0,
+            bytes_done: 0,
+            current: None,
+            files_per_sec: 0.0,
+            mb_per_sec: 0.0,
+            eta_secs: None,
+            errors: 0,
+            skipped: 4,
+        };
+        let j = serde_json::to_value(ProgressDto::from(&p)).unwrap();
+        assert_eq!(j["skipped"], 4);
+        let mut s = crate::testutil::cut_session();
+        s.skipped_online = 7;
+        let j = serde_json::to_value(summary(&s, 90.0, SortKey::Space)).unwrap();
+        assert_eq!(j["skippedOnline"], 7);
+        assert_eq!(j["skippedSameFile"], 0);
     }
 
     #[test]

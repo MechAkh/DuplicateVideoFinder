@@ -111,6 +111,8 @@ pub struct VideoRef {
     pub size: u64,
     pub mtime_ns: i64,
     pub media: MediaInfo,
+    /// False for a file that ffprobe cannot read: it has no sprite.
+    pub readable: bool,
 }
 
 /// The id in a request path such as `/12` (a query or a trailing part is ignored).
@@ -138,6 +140,7 @@ pub fn lookup(session: Option<&Session>, uri_path: &str) -> Result<VideoRef, Sta
         size: v.file.size,
         mtime_ns: v.file.mtime_ns,
         media: v.media.clone(),
+        readable: s.is_readable(id),
     })
 }
 
@@ -238,8 +241,9 @@ pub fn file_stamp(path: &Path) -> std::io::Result<(u64, i64)> {
     Ok((md.len(), mtime))
 }
 
-/// The whole `thumb` request: 403 for an unknown id; 404 when the file is missing or changed
-/// since the scan, or the sprite fails. The request waits while the sprite is made.
+/// The whole `thumb` request: 403 for an unknown id; 404 for an unreadable file, when the
+/// file is missing or changed since the scan, or the sprite fails. The request waits while
+/// the sprite is made.
 pub fn thumb_request(
     session: &RwLock<Option<Session>>,
     thumbs: &ThumbService,
@@ -249,6 +253,9 @@ pub fn thumb_request(
         Ok(v) => v,
         Err(code) => return status(code),
     };
+    if !v.readable {
+        return status(StatusCode::NOT_FOUND);
+    }
     match file_stamp(&v.path) {
         Ok((size, mtime)) if size == v.size && mtime == v.mtime_ns => {}
         _ => return status(StatusCode::NOT_FOUND),
@@ -436,6 +443,26 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         assert_eq!(thumbs.queued(), 0);
+    }
+
+    #[test]
+    fn thumb_of_unreadable_member_is_404_and_media_is_served() {
+        let d = TempDir::new("thumbunread");
+        let p = d.path().join("v.mp4");
+        let q = d.path().join("w.mp4");
+        std::fs::write(&p, b"0123456789").unwrap();
+        std::fs::write(&q, b"0123456789").unwrap();
+        let (mut session, _) = session_with(&[&p, &q]);
+        session.set_unreadable(&[0, 1]);
+        let lock = RwLock::new(Some(session));
+        let thumbs = ThumbService::new(d.path().join("thumbs"), None);
+        assert_eq!(
+            thumb_request(&lock, &thumbs, "/0").status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(thumbs.queued(), 0);
+        // The bytes may still be served.
+        assert!(media_request(&lock, "/1", None).status().is_success());
     }
 
     #[test]

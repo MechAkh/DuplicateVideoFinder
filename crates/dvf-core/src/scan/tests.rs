@@ -731,3 +731,62 @@ fn audio_cache_hit_touches_and_does_not_refingerprint() {
     assert!(seen > 1, "{seen}");
     assert_eq!(blob2, blob);
 }
+
+#[test]
+fn unreadable_exact_copies_form_a_group() {
+    let tmp = TempDir::new("unreadable");
+    let garbage: Vec<u8> = (0..5000u32).map(|i| (i * 7 + 3) as u8).collect();
+    std::fs::write(tmp.path().join("bad_a.mp4"), &garbage).unwrap();
+    std::fs::write(tmp.path().join("bad_b.mp4"), &garbage).unwrap();
+    // The same size, other bytes: unreadable and unique.
+    let mut other = garbage.clone();
+    other[0] ^= 0xFF;
+    std::fs::write(tmp.path().join("bad_c.mp4"), &other).unwrap();
+    // Two real clips that match each other.
+    fake_video(&tmp.path().join("real_1.mp4"), 60.0, 1, 0, 100);
+    fake_video(&tmp.path().join("real_2.mp4"), 60.0, 1, 2, 100);
+
+    let s = run(&opts(tmp.path(), false), &env(None, None));
+    // All three unreadable files are errors; only the identical pair is in the records.
+    assert_eq!(s.errors.len(), 3, "{:?}", s.errors);
+    let names: Vec<String> = (0..s.videos.len() as u32).map(|i| name(&s, i)).collect();
+    assert_eq!(
+        names,
+        ["bad_a.mp4", "bad_b.mp4", "real_1.mp4", "real_2.mp4"]
+    );
+    assert!(s.videos.iter().enumerate().all(|(i, v)| v.id as usize == i));
+    assert!(!s.is_readable(0) && !s.is_readable(1));
+    assert!(s.is_readable(2) && s.is_readable(3));
+    assert_eq!(s.videos[0].media.duration, 0.0);
+    assert_eq!(s.videos[0].media.width, 0);
+    assert!(s.videos[0].media.video_codec.is_empty());
+    // The unreadable pair is never compared with the real clips.
+    for e in s.edges() {
+        assert_eq!(e.a < 2, e.b < 2, "{e:?}");
+    }
+
+    let bad_group = |th: f32| {
+        let gs = s.groups(th, SortKey::Path);
+        let g = gs
+            .iter()
+            .find(|g| g.members.iter().any(|m| m.video == 0))
+            .cloned()
+            .expect("the unreadable pair is a group");
+        let mut ids: Vec<u32> = g.members.iter().map(|m| m.video).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [0, 1]);
+        assert_eq!(g.members[1].relation, MemberRelation::Exact);
+        gs.len()
+    };
+    assert_eq!(bad_group(60.0), 2);
+    // A regroup at 100 keeps the exact pair (the real pair is not exact).
+    assert_eq!(bad_group(100.0), 1);
+    assert_eq!(bad_group(60.0), 2);
+
+    // Every keep rule keeps exactly one of the pair.
+    for rule in dvf_logic::KeepRule::ALL {
+        let del = s.autoselect(60.0, rule, None);
+        let bad: Vec<u32> = del.iter().copied().filter(|&id| id < 2).collect();
+        assert_eq!(bad.len(), 1, "{rule:?}: {del:?}");
+    }
+}

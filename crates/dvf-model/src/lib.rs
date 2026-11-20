@@ -207,6 +207,8 @@ pub struct Progress {
     pub mb_per_sec: f64,
     pub eta_secs: Option<f64>,
     pub errors: u32,
+    /// Online-only (cloud placeholder) files skipped so far; never read, not errors.
+    pub skipped: u32,
 }
 
 type Callback = Box<dyn FnOnce() + Send>;

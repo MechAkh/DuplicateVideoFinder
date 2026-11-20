@@ -35,6 +35,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{GUID, HRESULT, Interface, PCWSTR, PWSTR, Ref, implement};
 
+use crate::binlimit::{BinConfig, SystemLookup, precheck};
 use crate::{on_sta, shell_path, to_wide};
 
 /// The reason for a file that the shell would delete permanently.
@@ -76,6 +77,20 @@ pub struct RecycledItem {
     bin_id: String,
 }
 
+impl RecycledItem {
+    /// An item with no Recycle Bin entry, for the bookkeeping tests of the app. A restore
+    /// of it fails (there is no bin item to find); it never touches a file.
+    #[doc(hidden)]
+    pub fn for_tests(original: PathBuf, size: u64) -> RecycledItem {
+        RecycledItem {
+            original,
+            size,
+            deleted_at_unix: 0,
+            bin_id: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecycleReport {
     pub recycled: Vec<RecycledItem>,
@@ -93,10 +108,15 @@ pub struct RestoreReport {
 /// (a `subst` drive and a CD/DVD drive have none). The sink in [`recycle`]
 /// is the final guard for every other case.
 pub fn recycle_allowed(path: &Path) -> Result<(), String> {
+    allowed_size(path).map(|_| ())
+}
+
+/// [`recycle_allowed`], with the file's size now.
+fn allowed_size(path: &Path) -> Result<u64, String> {
     // The location first: a metadata call on a UNC path would go to the network.
     check_location(path)?;
     match std::fs::metadata(path) {
-        Ok(m) if m.is_file() => Ok(()),
+        Ok(m) if m.is_file() => Ok(m.len()),
         Ok(_) => Err("not a file".to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             Err("the file does not exist".to_string())
@@ -163,19 +183,34 @@ pub(crate) fn recycle_flag_allows(flags: u32) -> bool {
 }
 
 /// Moves `paths` to the Recycle Bin, with no UI. A file that fails
-/// [`recycle_allowed`], that the shell would delete permanently, or that is
-/// still there after the operation, goes to `refused` with the reason. Only
-/// the files that are gone go to `recycled`.
+/// [`recycle_allowed`], that is too big for its volume's Recycle Bin or whose
+/// bin is turned off ([`binlimit`](crate::binlimit)), that the shell would
+/// delete permanently, or that is still there after the operation, goes to
+/// `refused` with the reason. Only the files that are gone go to `recycled`.
 pub fn recycle(paths: &[PathBuf]) -> RecycleReport {
+    // One lookup cache per call: each volume's bin settings are read once.
+    let mut bins = SystemLookup::new();
+    recycle_with(paths, &mut |p| bins.get(p), recycle_checked_paths)
+}
+
+/// [`recycle`] with the bin settings `lookup` and the shell step injected (for the tests).
+/// Every pre-check, the bin check included, runs before any `IFileOperation` is queued; the
+/// size checked is the size now.
+fn recycle_with(
+    paths: &[PathBuf],
+    lookup: &mut dyn FnMut(&Path) -> Option<BinConfig>,
+    shell_step: impl FnOnce(Vec<PathBuf>) -> Result<RecycleReport, String>,
+) -> RecycleReport {
     let mut report = RecycleReport::default();
     let mut allowed = Vec::new();
     for p in paths {
-        match recycle_allowed(p) {
+        let checked = allowed_size(p).and_then(|size| precheck(p, size, lookup));
+        match checked {
             Ok(()) => allowed.push(p.clone()),
             Err(reason) => report.refused.push((p.clone(), reason)),
         }
     }
-    let shell = recycle_checked_paths(allowed.clone());
+    let shell = shell_step(allowed.clone());
     match shell {
         Ok(r) => {
             report.recycled.extend(r.recycled);
@@ -823,6 +858,63 @@ mod tests {
         let f = dir.0.join("ok.mp4");
         std::fs::write(&f, b"x").unwrap();
         assert_eq!(recycle_allowed(&f), Ok(()));
+    }
+
+    #[test]
+    fn bin_precheck_refuses_before_the_shell() {
+        let dir = TempDir::new("binlimit");
+        let small = dir.0.join("small.mp4");
+        let big = dir.0.join("big.mp4");
+        let off = dir.0.join("off.mp4");
+        std::fs::write(&small, vec![1u8; 10]).unwrap();
+        std::fs::write(&off, vec![3u8; 10]).unwrap();
+        // A 2 MB file against a 2 MB bin: at least 90 % of it.
+        std::fs::write(&big, vec![2u8; 2 * 1_048_576]).unwrap();
+
+        let mut lookups = Vec::new();
+        let mut lookup = |p: &Path| {
+            lookups.push(p.to_path_buf());
+            Some(if p.ends_with("off.mp4") {
+                BinConfig {
+                    max_capacity_mb: Some(50_000),
+                    nuke_on_delete: true,
+                }
+            } else {
+                BinConfig {
+                    max_capacity_mb: Some(2),
+                    nuke_on_delete: false,
+                }
+            })
+        };
+        let mut queued = Vec::new();
+        let report = recycle_with(
+            &[small.clone(), big.clone(), off.clone()],
+            &mut lookup,
+            |paths| {
+                // Stands in for the shell: nothing is deleted.
+                queued = paths;
+                Ok(RecycleReport::default())
+            },
+        );
+        assert_eq!(queued, vec![small.clone()]);
+        assert_eq!(lookups.len(), 3);
+        assert!(report.recycled.is_empty());
+        assert_eq!(
+            report.refused,
+            vec![
+                (
+                    big.clone(),
+                    "too big for the Recycle Bin (2 MB, the bin holds 2 MB)".to_string()
+                ),
+                (
+                    off.clone(),
+                    "the Recycle Bin is turned off for this drive".to_string()
+                ),
+            ]
+        );
+        // The refused files are untouched.
+        assert_eq!(std::fs::read(&big).unwrap().len(), 2 * 1_048_576);
+        assert_eq!(std::fs::read(&off).unwrap(), vec![3u8; 10]);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 // Mock backend: same command names and shapes as docs/api.md, with fake data.
 // Scenarios (?mock=): empty, three (default), many, scanning, noffmpeg.
+// Add &pick=cancel to make pick_folder return null (the user cancelled the dialog).
 
 const FRAMES = 16;
 const SPRITE_VARIANTS = 24;
@@ -66,6 +67,17 @@ function member(sprites, o) {
   const name = o.path.split("\\").pop();
   const folder = o.path.slice(0, o.path.length - name.length - 1);
   const container = name.split(".").pop().toLowerCase();
+  if (o.unreadable) {
+    // api.md: ffprobe cannot read it; it is in a group only as a byte-identical copy
+    return {
+      id, path: o.path, name, folder, size: o.size, mtime: o.mtime,
+      width: 0, height: 0, duration: 0, videoCodec: "", audioCodec: "", fps: 0, bitRate: 0,
+      container, relation: o.relation, similarity: 100, cut: null,
+      bestResolution: false, bestBitRate: false,
+      thumbUrl: MISSING_THUMB, thumbFrames: FRAMES, mediaUrl: "data:video/mp4;base64,AAAA",
+      playable: false, readable: false, _removed: false,
+    };
+  }
   return {
     id, path: o.path, name, folder,
     size: o.size, mtime: o.mtime,
@@ -81,6 +93,7 @@ function member(sprites, o) {
     // No real media in the mock: a stream that fails to decode shows the "Open in player" fallback.
     mediaUrl: "data:video/mp4;base64,AAAA",
     playable: o.playable ?? ["mp4", "webm", "mov", "m4v"].includes(container),
+    readable: true,
     _removed: false,
   };
 }
@@ -89,7 +102,7 @@ function markBest(members) {
   const px = Math.max(...members.map((m) => m.width * m.height));
   const br = Math.max(...members.map((m) => m.bitRate));
   for (const m of members) {
-    m.bestResolution = m.width * m.height === px;
+    m.bestResolution = px > 0 && m.width * m.height === px;
     m.bestBitRate = br > 0 && m.bitRate === br;
   }
 }
@@ -119,9 +132,20 @@ function buildThree(sprites) {
     member(sprites, { path: "E:\\Backup\\Phone 2023\\Edits\\recital_trimmed.mp4", size: 0.87 * GB, mtime: T0 - 32900000, width: 1920, height: 1080, duration: 581.2, relation: "cut", similarity: 97.1, cut: { offsetSecs: 18.3, overlapSecs: 581.2, coverage: 0.98 }, sprite: 15 }),
     member(sprites, { path: "E:\\Backup\\Phone 2023\\Edits\\recital_unfinished_download.webm", size: 0.64 * GB, mtime: T0 - 32800000, width: 1280, height: 720, duration: 450.0, relation: "cut", similarity: 95.6, cut: { offsetSecs: 0, overlapSecs: 450.0, coverage: 0.96 }, sprite: 15, videoCodec: "vp9", audioCodec: "opus" }),
   ];
-  for (const g of [g1, g2, g3]) { markBest(g); groups.push({ members: g }); }
+  // Exact copies that ffprobe cannot read (readable: false): byte-identical, no fingerprint
+  const g4 = [
+    member(sprites, { path: "D:\\Videos\\Family\\Camcorder\\tape_03_capture.dv", size: 1.31 * GB, mtime: T0 - 120000000, relation: "reference", unreadable: true }),
+    member(sprites, { path: "E:\\Backup\\Phone 2023\\Old tapes\\tape_03_capture.dv", size: 1.31 * GB, mtime: T0 - 119000000, relation: "exact", unreadable: true }),
+  ];
+  for (const g of [g1, g2, g3, g4]) { markBest(g); groups.push({ members: g }); }
   return { groups, refuse };
 }
+
+// The unreadable files of buildThree, as they appear in get_errors.
+const THREE_ERRORS = [
+  { path: "D:\\Videos\\Family\\Camcorder\\tape_03_capture.dv", kind: "unreadable", message: "ffprobe could not read the file: Invalid data found when processing input." },
+  { path: "E:\\Backup\\Phone 2023\\Old tapes\\tape_03_capture.dv", kind: "unreadable", message: "ffprobe could not read the file: Invalid data found when processing input." },
+];
 
 const WORDS = ["Holiday", "Birthday", "Concert", "Drone", "Garden", "Match", "Lecture", "Wedding", "Hike", "Studio", "Beach", "Snow", "City", "Night", "Clip", "Rehearsal", "Interview", "Timelapse"];
 const ROOTS = ["D:\\Videos", "E:\\Backup\\Phone 2023", "\\\\nas\\media", "F:\\Camera roll", "C:\\Users\\Public\\Videos"];
@@ -168,7 +192,10 @@ export async function createMockBackend(scenario) {
   const listeners = new Map();
   const emit = (name, payload) => (listeners.get(name) || new Set()).forEach((cb) => { try { cb(payload); } catch (e) { console.error(e); } });
 
-  let settings = { threshold: 90, recursive: true, useCache: true, findCutCopies: false, autoselect: "smaller_size", theme: "dark", ffmpegDir: "", sort: "space" };
+  let settings = { threshold: 90, recursive: true, useCache: true, findCutCopies: false, keepRule: "largest_file", tileSize: 340, theme: "dark", ffmpegDir: "", sort: "space" };
+  const KEEP = ["largest_file", "smallest_file", "highest_resolution", "lowest_resolution", "longest", "shortest",
+    "newest", "oldest", "highest_bitrate", "lowest_bitrate", "prefer_folder"];
+  const cancelPick = new URLSearchParams(location.search).get("pick") === "cancel";
   const ffmpegOk = { found: true, ffmpegPath: "C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe", ffprobePath: "C:\\Tools\\ffmpeg\\bin\\ffprobe.exe", version: "8.0.1-essentials_build-www.gyan.dev", error: null };
   let ffmpeg = scenario === "noffmpeg"
     ? { found: false, ffmpegPath: null, ffprobePath: null, version: null, error: "ffprobe.exe was not found in the app folder or on PATH." }
@@ -179,10 +206,10 @@ export async function createMockBackend(scenario) {
   if (scenario === "three") data = buildThree(sprites);
   if (scenario === "many") data = buildMany(sprites, 5000);
   let hasResults = scenario === "three" || scenario === "many";
-  let lastBatch = null;
+  const undoStack = []; // recycle batches, most recent last
   let scanTimer = null;
   let scanning = false;
-  let errors = [];
+  let errors = scenario === "three" ? THREE_ERRORS.slice() : [];
   let pickCount = 0;
 
   const folders = {
@@ -222,7 +249,8 @@ export async function createMockBackend(scenario) {
     return {
       threshold, groups,
       totalReclaimableBytes: groups.reduce((a, g) => a + g.reclaimableBytes, 0),
-      undoAvailable: !!lastBatch, undoCount: lastBatch ? lastBatch.length : 0,
+      undoAvailable: undoStack.length > 0, undoDepth: undoStack.length,
+      undoCount: undoStack.length ? undoStack[undoStack.length - 1].length : 0,
       errorCount: errors.length,
     };
   }
@@ -251,6 +279,7 @@ export async function createMockBackend(scenario) {
         filesPerSec: 18 + (tick % 7), mbPerSec: 380 + (tick % 11) * 9,
         etaSecs: tick < 4 ? null : Math.max(0, Math.round((phases.length - pi) * 2.2 - (done / total) * 2.2)),
         errors: tick > 12 ? 2 : tick > 6 ? 1 : 0,
+        skipped: Math.min(37, 3 + tick * 2),
       });
       if (done >= total) {
         pi++; done = 0;
@@ -259,10 +288,11 @@ export async function createMockBackend(scenario) {
           errors = [
             { path: "E:\\Backup\\Phone 2023\\broken_upload.mp4", kind: "no_duration", message: "ffprobe reported no duration." },
             { path: "\\\\nas\\media\\Movies\\sample.mkv", kind: "timeout", message: "Decoding took longer than 60 s." },
+            ...(scenario === "empty" ? [] : THREE_ERRORS),
           ];
           nextId = 1;
           data = scenario === "empty" ? { groups: [], refuse: new Map() } : buildThree(sprites);
-          lastBatch = null; hasResults = true;
+          undoStack.length = 0; hasResults = true;
           const r = current();
           emit("scan://finished", {
             status: "done", message: null,
@@ -270,7 +300,7 @@ export async function createMockBackend(scenario) {
               videos: files, groups: r.groups.length,
               duplicates: r.groups.reduce((a, g) => a + g.members.length - 1, 0),
               reclaimableBytes: r.totalReclaimableBytes, errors: errors.length,
-              skippedSameFile: 1, cacheHits: args.useCache ? 1712 : 0, elapsedSecs: (Date.now() - started) / 1000,
+              skippedSameFile: 1, skippedOnline: 37, cacheHits: args.useCache ? 1712 : 0, elapsedSecs: (Date.now() - started) / 1000,
             },
           });
         }
@@ -284,13 +314,24 @@ export async function createMockBackend(scenario) {
     },
     async save_settings({ settings: s }) {
       const t = Math.round(Number(s.threshold));
-      settings = { ...settings, ...s, threshold: Math.min(100, Math.max(60, isFinite(t) ? t : 90)) };
+      const ts = Number(s.tileSize);
+      // "prefer_folder" is never stored, nor an unknown rule: keep the previous one
+      const keepRule = KEEP.includes(s.keepRule) && s.keepRule !== "prefer_folder" ? s.keepRule : settings.keepRule;
+      settings = {
+        ...settings, ...s, keepRule,
+        threshold: Math.min(100, Math.max(60, isFinite(t) ? t : 90)),
+        tileSize: isFinite(ts) && s.tileSize !== null && s.tileSize !== "" ? Math.min(480, Math.max(200, Math.round(ts / 10) * 10)) : 340,
+      };
       return { ...settings };
     },
     async pick_folders() {
       await delay(150);
       pickCount++;
       return [`D:\\Videos\\Picked ${pickCount}`, `E:\\Archive\\Picked ${pickCount}`];
+    },
+    async pick_folder() {
+      await delay(150);
+      return cancelPick ? null : "E:\\Backup\\Phone 2023";
     },
     async normalize_dropped({ paths }) {
       const out = [];
@@ -318,19 +359,28 @@ export async function createMockBackend(scenario) {
       settings.threshold = threshold; settings.sort = sort;
       return results(threshold, sort);
     },
-    async autoselect({ criterion, threshold }) {
+    async autoselect({ rule, folder, threshold }) {
+      if (!KEEP.includes(rule)) throw `Unknown keep rule: ${rule}`;
+      // the member with the highest key is kept; ties go to the lowest member index
       const key = {
-        smaller_size: (m) => m.size, larger_size: (m) => -m.size,
-        lower_resolution: (m) => m.width * m.height, higher_resolution: (m) => -(m.width * m.height),
-        shorter_duration: (m) => m.duration, longer_duration: (m) => -m.duration,
-        older_date: (m) => m.mtime, newer_date: (m) => -m.mtime,
-        lower_bitrate: (m) => m.bitRate, higher_bitrate: (m) => -m.bitRate,
-      }[criterion];
+        largest_file: (m) => m.size, smallest_file: (m) => -m.size,
+        highest_resolution: (m) => m.width * m.height, lowest_resolution: (m) => -(m.width * m.height),
+        longest: (m) => m.duration, shortest: (m) => -m.duration,
+        newest: (m) => m.mtime, oldest: (m) => -m.mtime,
+        highest_bitrate: (m) => m.bitRate, lowest_bitrate: (m) => -m.bitRate,
+      }[rule];
+      let inside = null;
+      if (rule === "prefer_folder") {
+        if (!folder) throw "Choose a folder for “Prefer a folder”.";
+        // case-insensitive prefix on a path-separator boundary
+        const f = folder.replace(/[\\/]+$/, "").toLowerCase() + "\\";
+        inside = (m) => m.path.toLowerCase().startsWith(f);
+      }
       const ids = [];
       for (const g of results(threshold, settings.sort).groups) {
-        // keep the member that is "largest" by the criterion (ties: the reference)
         let keep = g.members[0];
-        for (const m of g.members) if (key(m) > key(keep)) keep = m;
+        if (inside) keep = g.members.find(inside) || g.members[0];
+        else for (const m of g.members) if (key(m) > key(keep)) keep = m;
         for (const m of g.members) if (m !== keep) ids.push(m.id);
       }
       return ids;
@@ -346,16 +396,15 @@ export async function createMockBackend(scenario) {
         if (data.refuse.has(id)) { refused.push({ path: m.path, reason: data.refuse.get(id) }); continue; }
         m._removed = true; batch.push(m); freed += m.size;
       }
-      if (batch.length) lastBatch = batch;
+      if (batch.length) undoStack.push(batch); // a recycle that moved nothing pushes no batch
       return { recycled: batch.length, freedBytes: freed, refused, results: current() };
     },
     async undo_recycle() {
       await delay(200);
-      if (!lastBatch) throw "Nothing to undo.";
-      for (const m of lastBatch) m._removed = false;
-      const restored = lastBatch.length;
-      lastBatch = null;
-      return { restored, failed: [], results: current() };
+      if (!undoStack.length) throw "Nothing to undo.";
+      const batch = undoStack.pop(); // the most recent batch first
+      for (const m of batch) m._removed = false;
+      return { restored: batch.length, failed: [], results: current() };
     },
     async open_file({ id }) { notify("open_file", { id }); return null; },
     async reveal_file({ id }) { notify("reveal_file", { id }); return null; },

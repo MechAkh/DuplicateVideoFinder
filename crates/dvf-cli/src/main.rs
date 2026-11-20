@@ -234,6 +234,7 @@ fn cmd_scan(args: Vec<String>) -> ExitCode {
     println!("reclaimable:     {}", mb(reclaimable));
     println!("errors:          {}", s.errors.len());
     println!("skipped (same):  {}", s.skipped_same_file);
+    println!("skipped (cloud): {}", s.skipped_online);
     println!("decoded:         {}", s.decoded);
     println!("cache hits:      {}", s.cache_hits);
     println!("elapsed:         {:.2} s", s.elapsed_secs);
@@ -282,6 +283,7 @@ fn cmd_scan(args: Vec<String>) -> ExitCode {
             "groups": groups.iter().map(|g| group_json(&s, g)).collect::<Vec<_>>(),
             "errors": s.errors,
             "skippedSameFile": s.skipped_same_file,
+            "skippedOnline": s.skipped_online,
             "cacheHits": s.cache_hits,
             "decoded": s.decoded,
             "elapsedSecs": s.elapsed_secs,

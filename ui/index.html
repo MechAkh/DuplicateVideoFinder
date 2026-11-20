@@ -73,13 +73,18 @@
             <option value="path">Path</option>
           </select>
         </label>
+        <label class="tile-size" title="Tile size">
+          <span class="ts-ico small" data-icon="tiles-s"></span>
+          <input type="range" id="tile-size" min="200" max="480" step="10" aria-label="Tile size" aria-valuetext="">
+          <span class="ts-ico" data-icon="tiles-l"></span>
+        </label>
       </div>
     </div>
     <div class="actionbar" id="actionbar" hidden>
-      <label class="select-wrap"><span class="ab-label">Delete files with</span>
-        <select id="criterion" aria-label="Auto-select: delete files with"></select>
+      <label class="select-wrap"><span class="ab-label">Keep:</span>
+        <select id="keep-rule" aria-label="Keep: the file that each group keeps"></select>
       </label>
-      <button class="btn" type="button" id="apply-auto">Apply</button>
+      <button class="btn" type="button" id="apply-auto" title="Tick every file except the one each group keeps">Auto-select</button>
       <span class="ab-sep"></span>
       <button class="btn quiet" type="button" id="select-all">Select all</button>
       <button class="btn quiet" type="button" id="clear-sel">Clear</button>

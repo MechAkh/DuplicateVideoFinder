@@ -58,10 +58,43 @@ pub struct ScanHandle {
     pub thread: Option<std::thread::JoinHandle<()>>,
 }
 
-/// The last recycled batch: what Undo restores.
+/// One recycled batch: what one Undo restores.
 pub struct UndoRecord {
     pub report: RecycleReport,
     pub records: Vec<VideoRecord>,
+}
+
+/// The recycled batches of this scan, most recent last. Undo pops the top one; a new scan
+/// clears the stack.
+#[derive(Default)]
+pub struct UndoStack(Vec<UndoRecord>);
+
+impl UndoStack {
+    /// Pushes a batch. A batch that moved no file is not pushed.
+    pub fn push(&mut self, rec: UndoRecord) {
+        if !rec.report.recycled.is_empty() {
+            self.0.push(rec);
+        }
+    }
+
+    /// Takes the most recent batch.
+    pub fn pop(&mut self) -> Option<UndoRecord> {
+        self.0.pop()
+    }
+
+    /// The number of batches that Undo can restore.
+    pub fn depth(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The files of the batch that the next Undo restores (0 when none).
+    pub fn top_count(&self) -> usize {
+        self.0.last().map_or(0, |u| u.report.recycled.len())
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
 }
 
 pub struct AppState {
@@ -70,7 +103,7 @@ pub struct AppState {
     pub ffmpeg: Mutex<Result<FfmpegTools, String>>,
     pub session: RwLock<Option<Session>>,
     pub scan: Mutex<Option<ScanHandle>>,
-    pub undo: Mutex<Option<UndoRecord>>,
+    pub undo: Mutex<UndoStack>,
     /// The threshold and the sort of the last `get_results` (used by recycle and undo).
     pub view: Mutex<(f32, SortKey)>,
     pub thumbs: ThumbService,
@@ -100,7 +133,7 @@ impl AppState {
             ffmpeg: Mutex::new(ffmpeg),
             session: RwLock::new(None),
             scan: Mutex::new(None),
-            undo: Mutex::new(None),
+            undo: Mutex::new(UndoStack::default()),
             thumbs,
         }
     }
@@ -132,7 +165,7 @@ impl AppState {
         self.scan.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn undo(&self) -> MutexGuard<'_, Option<UndoRecord>> {
+    pub fn undo(&self) -> MutexGuard<'_, UndoStack> {
         self.undo.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -144,9 +177,17 @@ impl AppState {
         *self.view.lock().unwrap_or_else(|e| e.into_inner()) = (threshold, sort);
     }
 
-    /// The number of files in the Undo record.
-    pub fn undo_count(&self) -> usize {
-        self.undo().as_ref().map_or(0, |u| u.report.recycled.len())
+    /// The Undo depth and the files of the top batch.
+    pub fn undo_info(&self) -> (usize, usize) {
+        let u = self.undo();
+        (u.depth(), u.top_count())
+    }
+
+    /// A new scan starts from nothing: no session, no Undo batches, no queued thumbs.
+    pub fn reset_for_scan(&self) {
+        *self.session_mut() = None;
+        self.undo().clear();
+        self.thumbs.cancel_all();
     }
 
     pub fn is_scanning(&self) -> bool {

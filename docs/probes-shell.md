@@ -89,3 +89,32 @@ it for deleting.
   list it. The user's Bin already held many such orphans from earlier
   restores, so this is normal Windows behaviour; they go when the Bin is
   emptied. dvf-shell does not touch them.
+
+## 5. A file too big for the Recycle Bin
+
+This repo did not re-run this probe. The finding comes from the image
+finder's probe (`..\DuplicateImageFinderV2`, `probe\shell_recycle.rs`,
+case 7): a file larger than the bin's maximum size gets
+`TSF_DELETE_RECYCLE_IF_POSSIBLE` in `PreDeleteItem`, so it passes the flag
+test, and is then deleted permanently, with no prompt.
+
+So dvf-shell checks each file before anything is queued
+(`crates\dvf-shell\src\binlimit.rs`). It reads the volume's bin settings
+under `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{GUID}`
+(read only). The `PreDeleteItem` flag test stays as well; both are needed.
+
+| Case | Refusal text |
+|---|---|
+| `NukeOnDelete = 1` (the bin is turned off): every file | "the Recycle Bin is turned off for this drive" |
+| The file is 90 % or more of `MaxCapacity` | "too big for the Recycle Bin (<size> MB, the bin holds <max> MB)" |
+| The bin size cannot be read (a UNC path, no key, no value): the limit is 1 GiB | "too big for the Recycle Bin (<size> MB; the bin size cannot be read, so the limit is 1024 MB)" |
+
+- The check was not tested with a real too-big file on this PC.
+- Unit tests in `binlimit.rs` pin the decision: `ninety_percent_edge`,
+  `refuses_at_exactly_90_percent`, `no_config_means_one_gib`,
+  `missing_volume_key_uses_1_gib_fallback`,
+  `nuke_on_delete_refuses_everything`,
+  `unc_paths_use_the_fallback_without_a_lookup` and
+  `a_local_path_uses_its_volume_config`.
+- In `recycle.rs`, `bin_precheck_refuses_before_the_shell` checks that a
+  refused file never reaches the shell.

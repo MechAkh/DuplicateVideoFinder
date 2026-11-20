@@ -2,7 +2,9 @@
 //! bookkeeping of recycle and undo.
 
 use dvf_logic::settings::SortKey;
-use dvf_logic::{Criterion, KeeperKey, NodeKey, build_groups, keeper_index};
+use std::path::Path;
+
+use dvf_logic::{KeepRule, KeeperKey, NodeKey, build_groups, keeper_index};
 use dvf_model::{Edge, Group, ScanError, VideoRecord};
 
 #[derive(Clone, Debug)]
@@ -11,6 +13,8 @@ pub struct Session {
     pub videos: Vec<VideoRecord>,
     pub errors: Vec<ScanError>,
     pub skipped_same_file: u32,
+    /// Online-only (cloud placeholder) files that the walk skipped, never read.
+    pub skipped_online: u32,
     /// The unique contents whose fingerprint came from the cache.
     pub cache_hits: u32,
     /// The unique contents that ffmpeg probed and fingerprinted in this scan.
@@ -20,6 +24,9 @@ pub struct Session {
     edges: Vec<Edge>,
     nodes: Vec<NodeKey>,
     active: Vec<bool>,
+    /// True for a member of a byte-identical set that ffprobe cannot read: its media
+    /// fields are zero and it has no samples (it is in the errors too).
+    unreadable: Vec<bool>,
 }
 
 fn node_key(v: &VideoRecord) -> NodeKey {
@@ -37,17 +44,36 @@ impl Session {
         debug_assert!(videos.iter().enumerate().all(|(i, v)| v.id as usize == i));
         let nodes = videos.iter().map(node_key).collect();
         let active = vec![true; videos.len()];
+        let unreadable = vec![false; videos.len()];
         Session {
             videos,
             errors: Vec::new(),
             skipped_same_file: 0,
+            skipped_online: 0,
             cache_hits: 0,
             decoded: 0,
             elapsed_secs: 0.0,
             edges,
             nodes,
             active,
+            unreadable,
         }
+    }
+
+    /// Marks the ids as unreadable (see [`Session::is_readable`]). Unknown ids are ignored.
+    #[doc(hidden)]
+    pub fn set_unreadable(&mut self, ids: &[u32]) {
+        for &id in ids {
+            if let Some(u) = self.unreadable.get_mut(id as usize) {
+                *u = true;
+            }
+        }
+    }
+
+    /// False for a file that ffprobe cannot read, which is in the results only as a
+    /// byte-identical copy. Unknown ids are readable.
+    pub fn is_readable(&self, id: u32) -> bool {
+        !self.unreadable.get(id as usize).copied().unwrap_or(false)
     }
 
     /// A session from records (`videos[i].id == i`) and edges, for tests.
@@ -119,8 +145,9 @@ impl Session {
         sum - max
     }
 
-    /// The ids to delete: every member except the keeper of each group.
-    pub fn autoselect(&self, threshold: f32, c: Criterion) -> Vec<u32> {
+    /// The ids to delete: every member except the keeper of each group. `folder` is used
+    /// by [`KeepRule::PreferFolder`] only.
+    pub fn autoselect(&self, threshold: f32, rule: KeepRule, folder: Option<&Path>) -> Vec<u32> {
         let mut out = Vec::new();
         for g in self.groups(threshold, SortKey::Path) {
             let keys: Vec<KeeperKey> = g
@@ -134,10 +161,11 @@ impl Session {
                         duration: v.media.duration,
                         mtime: v.file.mtime_ns as f64 / 1e9,
                         bit_rate: v.media.bit_rate,
+                        path: v.file.path.to_string_lossy().into_owned(),
                     }
                 })
                 .collect();
-            let keep = keeper_index(&keys, c);
+            let keep = keeper_index(&keys, rule, folder);
             out.extend(
                 g.members
                     .iter()
@@ -291,12 +319,23 @@ pub(crate) mod tests {
     #[test]
     fn autoselect_keeps_one_per_group() {
         let s = sample_session();
-        let mut del = s.autoselect(50.0, Criterion::SmallerSize);
+        let mut del = s.autoselect(50.0, KeepRule::LargestFile, None);
         del.sort();
         // Keeps the largest: 0 (tie with 1 goes to the lower index in member order) and 4.
         assert_eq!(del.len(), 4);
         assert!(del.contains(&2) && del.contains(&3) && del.contains(&5));
         assert!(!del.contains(&4));
+
+        // Prefer a folder: the member inside C:\w\ keeps; in the other group none is
+        // inside, so the reference keeps.
+        let mut del = s.autoselect(50.0, KeepRule::PreferFolder, Some(Path::new(r"c:\W")));
+        del.sort();
+        let g = s.groups(50.0, SortKey::Path);
+        let ref_v = g.iter().find(|g| g.members.len() == 4).unwrap().reference;
+        assert!(!del.contains(&ref_v));
+        assert!(!del.contains(&4));
+        assert!(del.contains(&5));
+        assert_eq!(del.len(), 4);
     }
 
     #[test]

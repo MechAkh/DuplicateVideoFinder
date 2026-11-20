@@ -106,9 +106,85 @@ pub fn normalize(path: &Path) -> String {
     s.to_lowercase()
 }
 
+/// True for the errors that mean "this file is not a usable database": the only
+/// ones that make [`Cache::open`] set the file aside and start a new one.
+fn is_corrupt(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+    )
+}
+
+/// `path` with `suffix` appended to its file name.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// Renames the cache file and its `-wal` and `-shm` side files to `<name>.corrupt`,
+/// replacing older ones. A `.corrupt` copy of a side file that is not there now is
+/// removed, so the set aside files always belong together. False when the main
+/// file cannot be renamed.
+fn set_aside(path: &Path) -> bool {
+    for side in ["-wal", "-shm"] {
+        let from = with_suffix(path, side);
+        let to = with_suffix(&from, ".corrupt");
+        if from.exists() {
+            if let Err(e) = std::fs::rename(&from, &to) {
+                log::debug!("cache: set aside {}: {e}", from.display());
+            }
+        } else {
+            let _ = std::fs::remove_file(&to);
+        }
+    }
+    let to = with_suffix(path, ".corrupt");
+    match std::fs::rename(path, &to) {
+        Ok(()) => true,
+        Err(e) => {
+            log::debug!("cache: set aside {}: {e}", path.display());
+            false
+        }
+    }
+}
+
+/// True when the file has bytes but not the SQLite header. SQLite itself would say
+/// "not a database", but its failed open already deletes the `-wal` and `-shm` side
+/// files, so this check runs first to set them aside too. A file that cannot be read
+/// here is left to SQLite.
+fn has_foreign_header(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 16];
+    let mut n = 0;
+    while n < head.len() {
+        match f.read(&mut head[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(_) => return false,
+        }
+    }
+    n > 0 && head[..n] != b"SQLite format 3\0"[..]
+}
+
+/// Opens the connection and reads the schema. The error is kept, so that the caller
+/// can tell a corrupt file from any other failure.
+fn try_open(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    // The first statement that reads the file finds a file that is not a database.
+    conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0))?;
+    conn.execute_batch("PRAGMA synchronous=NORMAL")?;
+    conn.execute_batch(SCHEMA)?;
+    Ok(conn)
+}
+
 impl Cache {
-    /// Opens or creates the cache. None on any failure, also for a file that is not a
-    /// database (that file is left as it is).
+    /// Opens or creates the cache. A file that is not a database, or is corrupt, is
+    /// renamed to `<name>.corrupt` (with its side files) and a new cache is made. Any
+    /// other failure (locked, no permission) gives None and leaves the file as it is.
     pub fn open(path: &Path) -> Option<Cache> {
         if let Some(dir) = path.parent()
             && !dir.as_os_str().is_empty()
@@ -117,18 +193,30 @@ impl Cache {
             log::debug!("cache: create {}: {e}", dir.display());
             return None;
         }
-        let conn = logged("open", Connection::open(path))?;
-        logged("busy timeout", conn.busy_timeout(Duration::from_secs(5)))?;
-        // The first statement that reads the file finds a file that is not a database.
-        logged(
-            "journal mode",
-            conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0)),
-        )?;
-        logged(
-            "synchronous",
-            conn.execute_batch("PRAGMA synchronous=NORMAL"),
-        )?;
-        logged("schema", conn.execute_batch(SCHEMA))?;
+        if has_foreign_header(path) {
+            log::debug!(
+                "cache: {} is not a database; it is set aside",
+                path.display()
+            );
+            if !set_aside(path) {
+                return None;
+            }
+        }
+        let conn = match try_open(path) {
+            Ok(c) => c,
+            Err(e) if is_corrupt(&e) => {
+                log::debug!("cache: open: {e}; the file is set aside");
+                // The failed connection is dropped inside try_open, so the file is closed.
+                if !set_aside(path) {
+                    return None;
+                }
+                logged("open after set aside", try_open(path))?
+            }
+            Err(e) => {
+                log::debug!("cache: open: {e}");
+                return None;
+            }
+        };
         Some(Cache {
             path: path.to_path_buf(),
             conn: Mutex::new(conn),
@@ -551,20 +639,53 @@ mod tests {
     }
 
     #[test]
-    fn not_a_database_gives_none_or_works() {
+    fn not_a_database_is_renamed_and_rebuilt() {
         let tmp = TempDir::new("junkdb");
-        let p = tmp.path().join("c.sqlite");
+        let p = tmp.path().join("cache.sqlite");
         let junk: Vec<u8> = (0..20_000u32)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
             .collect();
         std::fs::write(&p, &junk).unwrap();
-        if let Some(c) = Cache::open(&p) {
-            c.store(&[(key("a", 1, 1), Row::default())]);
-            let _ = c.load(&[key("a", 1, 1)]);
-            let _ = c.stats();
-        }
-        // The file is left as it is.
-        assert_eq!(std::fs::read(&p).unwrap(), junk);
+        std::fs::write(tmp.path().join("cache.sqlite-wal"), b"junk wal").unwrap();
+        std::fs::write(tmp.path().join("cache.sqlite-shm"), b"junk shm").unwrap();
+        // An older set aside copy is replaced.
+        std::fs::write(tmp.path().join("cache.sqlite.corrupt"), b"older").unwrap();
+
+        let c = Cache::open(&p).expect("a new cache after the rename");
+        c.store(&[(key("a", 1, 1), Row::default())]);
+        assert_eq!(c.stats().rows, 1);
+        drop(c);
+
+        assert_eq!(
+            std::fs::read(tmp.path().join("cache.sqlite.corrupt")).unwrap(),
+            junk
+        );
+        assert_eq!(
+            std::fs::read(tmp.path().join("cache.sqlite-wal.corrupt")).unwrap(),
+            b"junk wal"
+        );
+        assert_eq!(
+            std::fs::read(tmp.path().join("cache.sqlite-shm.corrupt")).unwrap(),
+            b"junk shm"
+        );
+        // The new file is a database.
+        assert_eq!(&std::fs::read(&p).unwrap()[..16], b"SQLite format 3\0");
+        // A second open uses the new cache and sets nothing aside.
+        let c = Cache::open(&p).unwrap();
+        assert_eq!(c.stats().rows, 1);
+    }
+
+    #[test]
+    fn other_open_failure_stays_none_and_untouched() {
+        let tmp = TempDir::new("dirdb");
+        // The path is a folder: SQLite cannot open it, and that is not corruption.
+        let p = tmp.path().join("cache.sqlite");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("keep.txt"), b"x").unwrap();
+        assert!(Cache::open(&p).is_none());
+        assert!(p.is_dir());
+        assert_eq!(std::fs::read(p.join("keep.txt")).unwrap(), b"x");
+        assert!(!tmp.path().join("cache.sqlite.corrupt").exists());
     }
 
     #[test]

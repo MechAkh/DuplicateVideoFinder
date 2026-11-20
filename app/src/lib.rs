@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod commands;
+pub mod crash;
 pub mod protocols;
 pub mod state;
 pub mod thumbs;
@@ -10,10 +11,11 @@ pub mod thumbs;
 #[cfg(test)]
 pub(crate) mod testutil;
 
+use std::ffi::OsStr;
 use std::sync::Arc;
 
 use tauri::http::header;
-use tauri::{RunEvent, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, WebviewWindowBuilder};
 use tauri_plugin_window_state::{StateFlags, WindowExt};
 
 use crate::state::{AppState, Paths, Shared, default_data_dir};
@@ -23,10 +25,17 @@ fn window_flags() -> StateFlags {
     StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED
 }
 
+/// Whether a second start hands over to the running copy. Off when `DVF_DATA_DIR` is set
+/// (not empty), so that the tests and the smoke test can run beside the user's copy.
+pub fn single_instance_enabled(dvf_data_dir: Option<&OsStr>) -> bool {
+    dvf_data_dir.is_none_or(|d| d.is_empty())
+}
+
 /// Starts the app: the data folder, the settings, ffmpeg, the protocols and the window.
 pub fn run() {
     let paths = Paths::in_dir(&default_data_dir());
     let _ = std::fs::create_dir_all(&paths.data_dir);
+    crash::install(paths.data_dir.join("crash.log"));
     let state: Shared = Arc::new(AppState::load(paths.clone()));
     {
         let thumbs = state.thumbs.clone();
@@ -40,7 +49,18 @@ pub fn run() {
     let setup_state = Arc::clone(&state);
     let exit_state = Arc::clone(&state);
 
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Registered first: a second start shows the running window and exits.
+    if single_instance_enabled(std::env::var_os("DVF_DATA_DIR").as_deref()) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }));
+    }
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
@@ -78,6 +98,7 @@ pub fn run() {
             commands::get_app_state,
             commands::save_settings,
             commands::pick_folders,
+            commands::pick_folder,
             commands::normalize_dropped,
             commands::start_scan,
             commands::cancel_scan,
@@ -120,4 +141,16 @@ pub fn run() {
             exit_state.shutdown();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_instance_off_with_dvf_data_dir() {
+        assert!(single_instance_enabled(None));
+        assert!(single_instance_enabled(Some(OsStr::new(""))));
+        assert!(!single_instance_enabled(Some(OsStr::new(r"C:\tmp\dvf"))));
+    }
 }

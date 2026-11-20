@@ -73,6 +73,7 @@ export function initPanels(app) {
         ? `${plural(sum.videos, "video was", "videos were")} compared in ${formatDuration(sum.elapsedSecs)}. None match at ${thr}% or more.`
         : `No videos match at ${thr}% or more.`),
       thr > 60 ? h("p", null, "Lower Min match to see looser matches. The groups are rebuilt at once, without a new scan.") : null,
+      sum && sum.skippedOnline ? h("p", null, `${plural(sum.skippedOnline, "online-only file was", "online-only files were")} skipped. Make them available on this PC to include them.`) : null,
       sum && sum.errors ? errorsLink(sum.errors) : null));
   }
 
@@ -90,7 +91,8 @@ export function initPanels(app) {
     const barFill = h("b", { style: { width: "0%" } });
     const bar = h("div", { class: "bar indeterminate", role: "progressbar", "aria-label": "Scan progress", "aria-valuemin": "0", "aria-valuemax": "100" }, barFill);
     const counts = h("span", null, " ");
-    const bytes = h("span", null, "");
+    const online = h("span", { class: "online", hidden: true, title: "Cloud files that are not on this PC (for example OneDrive “online-only” files). They are not downloaded or read." });
+    const bytes = h("span", { class: "bytes" }, "");
     const fps = h("strong", null, "—"), mbs = h("strong", null, "—"), eta = h("strong", null, "—"), errs = h("strong", null, "0");
     const errBtn = h("button", { class: "link-btn", type: "button", hidden: true }, "Show list");
     errBtn.addEventListener("click", () => app.showErrors());
@@ -98,11 +100,11 @@ export function initPanels(app) {
     const current = h("div", { class: "current", "aria-live": "off" }, " ");
     const cancel = h("button", { class: "btn", type: "button" }, "Cancel scan");
     cancel.addEventListener("click", () => app.cancelScan());
-    scanEls = { title, step, pct, phases, bar, barFill, counts, bytes, fps, mbs, eta, errs, errBtn, errBox, current };
+    scanEls = { title, step, pct, phases, bar, barFill, counts, online, bytes, fps, mbs, eta, errs, errBtn, errBox, current };
     return h("div", { class: "panel", style: { maxWidth: "780px" } }, h("div", { class: "card scan" },
       h("div", { class: "scan-head" }, h("div", null, step, title), pct),
       phases,
-      h("div", null, bar, h("div", { class: "bar-meta" }, counts, bytes)),
+      h("div", null, bar, h("div", { class: "bar-meta" }, counts, online, bytes)),
       h("div", { class: "stats" },
         h("div", { class: "stat-box" }, h("span", null, "Files per second"), fps),
         h("div", { class: "stat-box" }, h("span", null, "Read speed"), mbs),
@@ -132,6 +134,9 @@ export function initPanels(app) {
     const unit = p.phase === "comparing" ? "pairs" : "files";
     scanEls.counts.textContent = known ? `${formatCount(p.done)} of ${formatCount(p.total)} ${unit}` : `${formatCount(p.done)} ${unit} found`;
     scanEls.bytes.textContent = p.bytesDone ? `${formatSize(p.bytesDone)} read` : "";
+    const skipped = p.skipped || 0;
+    scanEls.online.hidden = !skipped;
+    scanEls.online.textContent = skipped ? plural(skipped, "online-only file skipped", "online-only files skipped") : "";
     scanEls.fps.textContent = p.filesPerSec ? p.filesPerSec.toFixed(1) : "—";
     scanEls.mbs.textContent = p.mbPerSec ? `${Math.round(p.mbPerSec)} MB/s` : "—";
     scanEls.eta.textContent = p.etaSecs == null ? "Estimating" : formatDuration(p.etaSecs);
