@@ -8,8 +8,8 @@ pub mod settings;
 pub mod similarity;
 pub mod window;
 
-pub use autoselect::{KeepRule, KeeperKey, keeper_index};
-pub use group::{NodeKey, build_groups};
+pub use autoselect::{KeepRule, KeeperKey, exact_copies, keeper_index};
+pub use group::{NodeKey, best_edges, build_groups, rereference};
 pub use similarity::{similarity, similarity_of};
 pub use window::{duration_candidates, duration_candidates_brute, duration_tolerance};
 

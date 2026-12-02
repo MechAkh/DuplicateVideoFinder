@@ -152,9 +152,204 @@ pub fn keeper_index(members: &[KeeperKey], rule: KeepRule, folder: Option<&Path>
     best
 }
 
+/// The byte-identical copies to tick in one group, in member order.
+///
+/// `ids` are the group's members in their order (Best first) and `keys` their facts, in the
+/// same order. The active members fall into byte-identical sets, joined by `is_exact`
+/// (exact is transitive). Each set of two or more keeps one file and returns the rest: Best
+/// (`ids[0]`) when it is in the set, else the keeper of the set by `rule`. A member with no
+/// byte-identical active partner is never returned.
+pub fn exact_copies(
+    ids: &[u32],
+    keys: &[KeeperKey],
+    rule: KeepRule,
+    folder: Option<&Path>,
+    active: impl Fn(u32) -> bool,
+    is_exact: impl Fn(u32, u32) -> bool,
+) -> Vec<u32> {
+    let n = ids.len().min(keys.len());
+    let live: Vec<usize> = (0..n).filter(|&i| active(ids[i])).collect();
+    // Union-find over the positions.
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn root(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    for (k, &i) in live.iter().enumerate() {
+        for &j in &live[k + 1..] {
+            if is_exact(ids[i], ids[j]) {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                if ri != rj {
+                    parent[ri.max(rj)] = ri.min(rj);
+                }
+            }
+        }
+    }
+    let mut sets: Vec<Vec<usize>> = Vec::new();
+    let mut slot: Vec<Option<usize>> = vec![None; n];
+    for &i in &live {
+        let r = root(&mut parent, i);
+        match slot[r] {
+            Some(s) => sets[s].push(i),
+            None => {
+                slot[r] = Some(sets.len());
+                sets.push(vec![i]);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for set in sets.iter().filter(|s| s.len() >= 2) {
+        let keep = if set[0] == 0 {
+            0
+        } else {
+            let set_keys: Vec<KeeperKey> = set.iter().map(|&i| keys[i].clone()).collect();
+            set[keeper_index(&set_keys, rule, folder)]
+        };
+        out.extend(set.iter().filter(|&&i| i != keep).map(|&i| ids[i]));
+    }
+    let order: std::collections::HashMap<u32, usize> =
+        ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    out.sort_by_key(|id| order[id]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exact_pairs(sets: &[&[u32]]) -> impl Fn(u32, u32) -> bool {
+        let sets: Vec<Vec<u32>> = sets.iter().map(|s| s.to_vec()).collect();
+        move |a, b| sets.iter().any(|s| s.contains(&a) && s.contains(&b))
+    }
+
+    #[test]
+    fn exact_copies_best_in_the_set() {
+        // Members 10 (Best), 11, 12, 13; 10, 11, 12 are identical, 13 is only similar.
+        let ids = [10, 11, 12, 13];
+        let keys = vec![
+            k(5, 1, 1.0, 1.0, 1),
+            k(9, 1, 1.0, 1.0, 1),
+            k(1, 1, 1.0, 1.0, 1),
+            k(7, 1, 1.0, 1.0, 1),
+        ];
+        for r in KeepRule::ALL {
+            let got = exact_copies(
+                &ids,
+                &keys,
+                r,
+                None,
+                |_| true,
+                exact_pairs(&[&[10, 11, 12]]),
+            );
+            assert_eq!(got, vec![11, 12], "{r:?}");
+        }
+    }
+
+    #[test]
+    fn exact_copies_best_outside_the_set() {
+        // Best 10 is only similar; 11 (size 3) and 12 (size 8) are identical.
+        let ids = [10, 11, 12];
+        let keys = vec![
+            k(5, 1, 1.0, 1.0, 1),
+            k(3, 1, 1.0, 1.0, 1),
+            k(8, 1, 1.0, 1.0, 1),
+        ];
+        let pairs = exact_pairs(&[&[11, 12]]);
+        assert_eq!(
+            exact_copies(&ids, &keys, KeepRule::LargestFile, None, |_| true, &pairs),
+            vec![11]
+        );
+        assert_eq!(
+            exact_copies(&ids, &keys, KeepRule::SmallestFile, None, |_| true, &pairs),
+            vec![12]
+        );
+        // A tie (same size, as identical files have) goes to the first of the set.
+        let same = vec![
+            k(5, 1, 1.0, 1.0, 1),
+            k(4, 1, 1.0, 1.0, 1),
+            k(4, 1, 1.0, 1.0, 1),
+        ];
+        assert_eq!(
+            exact_copies(&ids, &same, KeepRule::LargestFile, None, |_| true, &pairs),
+            vec![12]
+        );
+        // Prefer a folder: the member inside the folder is kept.
+        let at_keys = vec![at(r"C:\x\a.mp4"), at(r"C:\x\b.mp4"), at(r"C:\keep\c.mp4")];
+        assert_eq!(
+            exact_copies(
+                &ids,
+                &at_keys,
+                KeepRule::PreferFolder,
+                Some(Path::new(r"C:\keep")),
+                |_| true,
+                &pairs
+            ),
+            vec![11]
+        );
+    }
+
+    #[test]
+    fn exact_copies_two_sets_in_one_group() {
+        // {10, 12} and {11, 13, 14}; 15 alone.
+        let ids = [10, 11, 12, 13, 14, 15];
+        let keys = vec![
+            k(5, 1, 1.0, 1.0, 1),
+            k(2, 1, 1.0, 1.0, 1),
+            k(5, 1, 1.0, 1.0, 1),
+            k(2, 1, 1.0, 1.0, 1),
+            k(2, 1, 1.0, 1.0, 1),
+            k(9, 1, 1.0, 1.0, 1),
+        ];
+        // Exact is transitive: 11–13 and 13–14 join 11 and 14 without their own edge.
+        let is_exact = |a: u32, b: u32| {
+            let p = (a.min(b), a.max(b));
+            matches!(p, (10, 12) | (11, 13) | (13, 14))
+        };
+        let got = exact_copies(&ids, &keys, KeepRule::Newest, None, |_| true, is_exact);
+        assert_eq!(got, vec![12, 13, 14]);
+    }
+
+    #[test]
+    fn exact_copies_skip_inactive_members() {
+        let ids = [10, 11, 12, 13];
+        let keys = vec![k(1, 1, 1.0, 1.0, 1); 4];
+        let pairs = exact_pairs(&[&[10, 11], &[12, 13]]);
+        // 11 recycled: 10 has no partner left. 12 recycled: 13 has none either.
+        let got = exact_copies(
+            &ids,
+            &keys,
+            KeepRule::LargestFile,
+            None,
+            |id| id != 11 && id != 12,
+            &pairs,
+        );
+        assert!(got.is_empty());
+        // Best recycled: 11 and the 12/13 set each keep their first file.
+        let pairs = exact_pairs(&[&[10, 11, 12]]);
+        let got = exact_copies(
+            &ids,
+            &keys,
+            KeepRule::LargestFile,
+            None,
+            |id| id != 10,
+            &pairs,
+        );
+        assert_eq!(got, vec![12]);
+        assert!(
+            exact_copies(
+                &ids,
+                &keys,
+                KeepRule::LargestFile,
+                None,
+                |_| true,
+                |_, _| false
+            )
+            .is_empty()
+        );
+    }
 
     fn k(size: u64, pixels: u64, duration: f64, mtime: f64, bit_rate: u64) -> KeeperKey {
         KeeperKey {

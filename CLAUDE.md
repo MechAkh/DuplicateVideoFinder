@@ -2,7 +2,7 @@
 
 This file gives guidance to Claude Code when it works on this repository.
 
-This repo is Duplicate Video Finder 2.0.0: a Rust rewrite of v1
+This repo is Duplicate Video Finder 2.1.0: a Rust rewrite of v1
 (`../DuplicateVideoFinder`, Python + tkinter). It is a Cargo workspace with a
 GUI-free engine split into crates, a Tauri 2 shell (`app\`), and a plain
 HTML/CSS/JS UI (`ui\`, no framework, no npm) in WebView2. The output is one
@@ -133,16 +133,26 @@ Concurrency:
   never open a window.
 - **Ids are in path order:** `videos[i].id == i`. Code that indexes the
   videos relies on this.
-- **Recycle is refused, never permanent.** `dvf-shell` runs one
-  `IFileOperation` per file and cancels any item that would not go to the
-  Recycle Bin (`docs\probes-shell.md` shows why one operation per file is
+- **The Recycle Bin path never deletes permanently by itself.** `dvf-shell`
+  runs one `IFileOperation` per file and cancels any item that would not go
+  to the Recycle Bin (`docs\probes-shell.md` shows why one operation per file is
   needed). Do not replace it with the `trash` crate or with Send2Trash-style
   flags: both can delete permanently (v1 bug B5). Before the operation, the
   bin size pre-check (`binlimit.rs`) refuses a file when the bin is turned
   off (`NukeOnDelete`) or the file is too big for it. Keep both checks: a
   file too big for the bin passes the `PreDeleteItem` flag test and is then
   deleted permanently, with no prompt (the image finder's probe, see
-  `docs\probes-shell.md` section 5).
+  `docs\probes-shell.md` section 5). A permanent delete happens only through
+  the command `delete_permanently`, which the UI calls only after its danger
+  confirm dialog (focus on Cancel). It has no undo entry, uses the same
+  recycle guard, and never clears a read-only attribute (a read-only file
+  fails with "Access is denied").
+- **Best is the copy the current Keep rule keeps.** `Session::groups` builds
+  the star groups, then puts the keeper first and measures the other members
+  again against it (the best stored edge, else the two visual fingerprints,
+  else the old values). `autoselect` == every member but member 0. The shell
+  remembers the rule of the last `get_results` (`AppState.view`) for the
+  results of recycle, undo and the permanent delete.
 - **Undo restores the exact recorded item, never by path.** The undo stack
   holds the Recycle Bin item that each delete returned.
 - **The recycle guard:** a file is recycled only when its size and mtime
@@ -170,8 +180,26 @@ recorded as a known difference in both CLAUDE.md files.
   port of this one, with its own adapter in `ui\js\api.js` over its own
   `docs\IPC.md`.
 - Identical in both apps today: `ui\js\state.js`, `format.js`,
-  `contextmenu.js`, `dialogs.js`, `keyboard.js`, `grouplist.js`.
+  `contextmenu.js`, `dialogs.js`, `keyboard.js`.
 - Known differences:
+  - **Find by image** (image finder 2.2.0, 2026-11-28) has no counterpart
+    here: its mode control, "Image" sidebar section and one-group result.
+  - **Copy and cut files** (image finder 2.3.0, 2026-11-28) have no
+    counterpart here: its menu items "Copy" / "Cut" put the files on the
+    clipboard for Paste in Explorer. No shared file changed for it.
+  - **Best follows the Keep rule, Select exact copies and Delete
+    permanently** exist in both apps (image finder 2.4.0, here 2.1.0): the
+    buttons `#select-exact-btn` and `#delete-perm-btn`, the menu item
+    "Delete permanently…", Shift+Delete and `.btn.danger-quiet`. The
+    commands differ: here `get_results` takes `rule`/`folder`, plus
+    `select_exact` and `delete_permanently`; the image finder has
+    `set_keep_rule`, `select_exact` and `delete_files_permanently`. Here
+    `.btn.danger-quiet` is in the normal part of `app.css`. No shared file
+    changed for it.
+  - `grouplist.js`: 4 lines differ in the image finder. A group may carry
+    optional `labels` (`title`, `count`, `keep`, `keepTitle`) from its
+    `api.js`. Without `labels` the file behaves as here, so the image
+    finder's copy can replace this one as it is.
   - `dom.js`: 5 more icons in the image finder.
   - `layout.js`: the image finder's tile size is 120..360, default 200, with
     4:3 thumbnails.

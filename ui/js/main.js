@@ -130,7 +130,7 @@ async function onFinished(f) {
   set({ scanning: false, progress: null });
   if (f.status === "done") {
     try {
-      const r = await invoke("get_results", { threshold: state.settings.threshold, sort: state.settings.sort });
+      const r = await invoke("get_results", results.resultArgs());
       set({ lastSummary: f.summary });
       results.applyResults(r, false);
       const s = f.summary;
@@ -190,7 +190,7 @@ async function boot() {
   installDrop();
 
   if (st.hasResults && !st.scanning) {
-    try { results.applyResults(await invoke("get_results", { threshold: st.settings.threshold, sort: st.settings.sort }), false); }
+    try { results.applyResults(await invoke("get_results", results.resultArgs()), false); }
     catch (e) { toast({ kind: "error", text: `Could not load the results: ${errText(e)}` }); }
   }
 

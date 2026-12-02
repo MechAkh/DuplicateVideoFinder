@@ -5,10 +5,19 @@ The app finds re-encoded, resized, letterboxed, re-compressed and
 re-containered copies of the same footage, and byte-identical copies. As an
 option, it also finds **cut copies**: a copy with the start or the end cut
 off. Review each group side by side, let the app pick which copies to remove,
-and send them to the **Recycle Bin**. Nothing is ever deleted permanently, and
-Undo brings each batch back, newest first.
+and send them to the **Recycle Bin**; Undo brings each batch back, newest
+first. A file is deleted permanently only when you choose **Delete
+permanently…** and confirm it.
 
-Version 2.0.0. A Windows 10/11 x64 desktop app in one file, with no installer.
+Version 2.1.0. A Windows 10/11 x64 desktop app in one file, with no installer.
+
+### New in 2.1.0
+
+- **Best follows the Keep rule**: the file the rule keeps comes first in
+  each group, and the others are measured against it.
+- **Select exact copies** ticks only byte-identical copies.
+- **Delete permanently…** (Shift+Delete), behind a confirm dialog, with no
+  undo.
 
 ### New in v2
 
@@ -90,10 +99,16 @@ The app needs two things that it does not bring with it:
    Highest bit rate, Lowest bit rate, Prefer a folder…. "Prefer a folder…"
    asks for a folder and keeps, in each group, the first file inside it
    (else the group's first file); it is never saved as the setting. A tie
-   goes to the first file of the group. Each group header has
-   **Keep best only** and **Clear**. You can also tick files yourself, or
-   use **Select all** and **Clear** in the action bar.
-6. **Delete.** The ticked files go to the Recycle Bin.
+   goes to the first file of the group. The rule also picks **Best**: the
+   file it keeps comes first in each group, and the other files show their
+   match against it. A rule change re-sorts the groups at once, without a
+   rescan; the ticks stay as they are. Each group header has
+   **Keep best only** and **Clear**. **Select exact copies** ticks only
+   byte-identical copies and keeps one file of each identical set (Best
+   when it is in the set). You can also tick files yourself, or use
+   **Select all** and **Clear** in the action bar.
+6. **Delete.** The ticked files go to the Recycle Bin. **Delete
+   permanently…** deletes them from the disk instead (see below).
 7. **Undo** restores the most recent delete, then the one before it, and so
    on, until the next scan. The Undo button's tooltip names the files it
    will restore.
@@ -111,8 +126,15 @@ and where it starts, for example "covers 9:41 of 10:02, starts at +0:18".
 
 ### Delete and Undo
 
-- Files go only to the Recycle Bin. The app never deletes a file
-  permanently.
+- **Delete** sends files only to the Recycle Bin. It never deletes a file
+  permanently by itself.
+- **Delete permanently…** (the button, Shift+Delete, or the right-click
+  menu) deletes files from the disk, without the Recycle Bin. A confirm
+  dialog comes first, with the focus on Cancel. Undo cannot restore these
+  files. It refuses a file that changed since the scan, and a read-only or
+  locked file is left in place and reported. When Delete refuses a file
+  because it cannot go to the Recycle Bin, its message points to this
+  command.
 - Delete refuses a file in these cases, and says why:
   - the file changed since the scan;
   - the file is missing;
@@ -147,6 +169,8 @@ and where it starts, for example "covers 9:41 of 10:02, starts at +0:18".
 | Esc | Stop playback |
 | Ctrl+F | Jump to the path filter |
 | Ctrl+Z | Undo (not while you type in a text field) |
+| Delete | Move the ticked files to the Recycle Bin (after a confirm) |
+| Shift+Delete | Delete the ticked files permanently (after a confirm) |
 
 ---
 

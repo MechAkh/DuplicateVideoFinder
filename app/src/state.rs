@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use dvf_core::Session;
-use dvf_logic::settings::{self, Settings, SortKey};
+use dvf_logic::settings::{self, Settings};
 use dvf_media::FfmpegTools;
 use dvf_model::{CancelToken, VideoRecord};
 use dvf_shell::RecycleReport;
 
+use crate::api::View;
 use crate::thumbs::ThumbService;
 
 /// The files of the data folder. Every path is injected, so tests pass temp folders.
@@ -104,8 +105,9 @@ pub struct AppState {
     pub session: RwLock<Option<Session>>,
     pub scan: Mutex<Option<ScanHandle>>,
     pub undo: Mutex<UndoStack>,
-    /// The threshold and the sort of the last `get_results` (used by recycle and undo).
-    pub view: Mutex<(f32, SortKey)>,
+    /// The threshold, the sort, the Keep rule and its folder of the last `get_results`
+    /// (used by recycle, undo and the permanent delete).
+    pub view: Mutex<View>,
     pub thumbs: ThumbService,
 }
 
@@ -125,7 +127,10 @@ impl AppState {
     /// The state with the given settings and ffmpeg result.
     pub fn new(paths: Paths, settings: Settings, ffmpeg: Result<FfmpegTools, String>) -> AppState {
         let thumbs = ThumbService::new(paths.thumbs.clone(), ffmpeg.as_ref().ok().cloned());
-        let view = (f32::from(settings.threshold), settings.sort);
+        let view = View {
+            rule: settings.keep_rule,
+            ..View::new(f32::from(settings.threshold), settings.sort)
+        };
         AppState {
             paths,
             view: Mutex::new(view),
@@ -169,12 +174,12 @@ impl AppState {
         self.undo.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn view(&self) -> (f32, SortKey) {
-        *self.view.lock().unwrap_or_else(|e| e.into_inner())
+    pub fn view(&self) -> View {
+        self.view.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn set_view(&self, threshold: f32, sort: SortKey) {
-        *self.view.lock().unwrap_or_else(|e| e.into_inner()) = (threshold, sort);
+    pub fn set_view(&self, view: View) {
+        *self.view.lock().unwrap_or_else(|e| e.into_inner()) = view;
     }
 
     /// The Undo depth and the files of the top batch.

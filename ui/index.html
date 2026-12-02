@@ -85,12 +85,14 @@
         <select id="keep-rule" aria-label="Keep: the file that each group keeps"></select>
       </label>
       <button class="btn" type="button" id="apply-auto" title="Tick every file except the one each group keeps">Auto-select</button>
+      <button class="btn" type="button" id="select-exact-btn" title="Tick every byte-identical copy and keep one file of each identical set">Select exact copies</button>
       <span class="ab-sep"></span>
       <button class="btn quiet" type="button" id="select-all">Select all</button>
       <button class="btn quiet" type="button" id="clear-sel">Clear</button>
       <span class="ab-fill"></span>
       <span class="sel-summary" id="sel-summary" aria-live="polite"></span>
       <button class="btn" type="button" id="undo-btn" disabled><span class="btn-ico" data-icon="undo"></span>Undo</button>
+      <button class="btn quiet danger-quiet" type="button" id="delete-perm-btn" disabled title="Delete the ticked files from the disk, without the Recycle Bin (Shift+Delete). Undo cannot restore them.">Delete permanently…</button>
       <button class="btn danger" type="button" id="delete-btn" disabled><span class="btn-ico" data-icon="trash"></span><span id="delete-label">Delete</span></button>
     </div>
     <div class="stage" id="stage">

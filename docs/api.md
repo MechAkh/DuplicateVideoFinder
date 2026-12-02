@@ -42,9 +42,12 @@ type KeepRule =
 // this order: "Largest file", "Smallest file", "Highest resolution",
 // "Lowest resolution", "Longest", "Shortest", "Newest", "Oldest",
 // "Highest bit rate", "Lowest bit rate", "Prefer a folder…".
-// Each group keeps exactly one member; a tie goes to the lowest member index.
-// "prefer_folder" keeps the first member (member order) inside the chosen
-// folder (case-insensitive prefix on a path-separator boundary), else member 0.
+// Each group keeps exactly one member: "Best", which is also the group's
+// reference (members[0]); see "Keep rule and Best". A tie goes to the lowest
+// index in the star order (the star centre first, then similarity descending).
+// "prefer_folder" keeps the first member (star order) inside the chosen
+// folder (case-insensitive prefix on a path-separator boundary), else the
+// star centre.
 
 interface Settings {
   threshold: number;        // integer 60..100, default 90
@@ -74,7 +77,7 @@ interface FfmpegStatus {
 }
 
 interface AppState {
-  appVersion: string;       // "2.0.0"
+  appVersion: string;       // "2.1.0"
   ffmpeg: FfmpegStatus;
   settings: Settings;
   cache: CacheStats;
@@ -123,8 +126,10 @@ interface CutInfo {
   coverage: number;     // 0..1: the matched span divided by the overlap that could be checked
                         // (audio is checked only over the first 30 min of each file)
 }
-// The badge is "Cut copy". Its detail line is "covers <overlapSecs> of <reference duration>,
+// The badge is "Cut copy". Its detail line is "covers <overlapSecs> of <longer duration>,
 // starts at +<offsetSecs>", for example "covers 9:41 of 10:02, starts at +0:18".
+// <longer duration> is the duration of the longer file of the pair (the member or Best):
+// Best can be the shorter file.
 // Times are m:ss, or h:mm:ss from one hour; a negative offset shows as "−m:ss".
 
 interface Member {
@@ -136,7 +141,7 @@ interface Member {
   videoCodec: string; audioCodec: string | null;
   fps: number; bitRate: number;    // bits/s, 0 = unknown
   container: string;               // the extension in lower case, e.g. "mkv"
-  relation: Relation;              // in relation to the group's reference
+  relation: Relation;              // in relation to the group's reference (Best)
   similarity: number;              // 0..100, 1 decimal; 100 for "reference" and "exact"
   cut: CutInfo | null;             // set only when relation is "cut"
   bestResolution: boolean;         // true for the most pixels in the group (ties: all)
@@ -152,8 +157,8 @@ interface Member {
 
 interface Group {
   id: number;
-  referenceId: number;        // members[0] is always the reference
-  reclaimableBytes: number;   // the total size minus the size of the largest member
+  referenceId: number;        // members[0] is always the reference: Best, the copy the Keep rule keeps
+  reclaimableBytes: number;   // the total size minus the size of Best (members[0])
   members: Member[];
 }
 
@@ -185,10 +190,12 @@ interface ScanError {
 | `normalize_dropped` | `{ paths: string[] }` | `string[]` | A dropped file maps to its folder. Only folders that exist are returned, with duplicates removed. |
 | `start_scan` | `{ folders: string[], recursive: boolean, useCache: boolean, findCutCopies: boolean, threshold: number }` | `null` | Returns at once. The scan reports through the events. It rejects when a scan is already running or ffmpeg is missing. |
 | `cancel_scan` | — | `null` | `scan://finished` then comes with `status: "cancelled"`. |
-| `get_results` | `{ threshold: number, sort: string }` | `Results` | A regroup from the stored fingerprints, with no decoding: fast (≤ 200 ms for 1,000 videos). |
-| `autoselect` | `{ rule: KeepRule, folder: string \| null, threshold: number }` | `number[]` | The videoIds to tick. Each group keeps exactly one member. `folder` is used by `prefer_folder` only (the UI gets it from `pick_folder` first). |
-| `recycle` | `{ ids: number[] }` | `{ recycled: number, freedBytes: number, refused: {path: string, reason: string}[], results: Results }` | Files go only to the Recycle Bin. A file that cannot be recycled is refused, never deleted: also a file the shell would delete permanently because it is too big for the volume's Recycle Bin or the bin is turned off (`NukeOnDelete`). The recycled files leave the results, and a group with fewer than 2 members is dropped. A recycle that moves at least one file pushes one undo batch. |
-| `undo_recycle` | — | `{ restored: number, failed: {path: string, reason: string}[], results: Results }` | Restores the most recent batch and pops it; call again for the batch before. Rejects when `undoDepth` is 0. The stack lasts until the next scan. |
+| `get_results` | `{ threshold: number, sort: string, rule: KeepRule, folder: string \| null }` | `Results` | A regroup from the stored fingerprints, with no decoding: fast (≤ 200 ms for 1,000 videos). Best of each group is the copy that `rule` keeps (see "Keep rule and Best"). The shell remembers `threshold`, `sort`, `rule` and `folder` for the `Results` that `recycle`, `undo_recycle` and `delete_permanently` return. |
+| `autoselect` | `{ rule: KeepRule, folder: string \| null, threshold: number }` | `number[]` | The videoIds to tick: every member except Best (members[0]) of each group under that rule. `folder` is used by `prefer_folder` only (the UI gets it from `pick_folder` first). It does not change the remembered rule. |
+| `select_exact` | `{ rule: KeepRule, folder: string \| null, threshold: number }` | `number[]` | The videoIds of the byte-identical copies only: in each group under that rule, every set of byte-identical members keeps one file (Best when it is in the set, else the keeper of the set by the rule) and the rest are returned. A file with no byte-identical partner in its group is never returned. `[]` when there are none. |
+| `recycle` | `{ ids: number[] }` | `{ recycled: number, freedBytes: number, refused: {path: string, reason: string}[], results: Results }` | Files go only to the Recycle Bin, never a permanent delete by itself. A file that cannot be recycled is refused, never deleted: also a file the shell would delete permanently because it is too big for the volume's Recycle Bin or the bin is turned off (`NukeOnDelete`). The recycled files leave the results, and a group with fewer than 2 members is dropped. A recycle that moves at least one file pushes one undo batch. |
+| `delete_permanently` | `{ ids: number[] }` | `{ deleted: number, freedBytes: number, refused: {path: string, reason: string}[], failed: {path: string, reason: string}[], results: Results }` | Deletes the files from the disk (`std::fs::remove_file`), without the Recycle Bin. No undo batch; the undo stack does not change. The same guards as `recycle`: rejects while a scan runs, only ids of the current results, and a file whose size or modified time changed since the scan is refused ("changed since the scan"). A file that the OS does not delete (locked, read-only: "Access is denied", no attribute is cleared) goes to `failed` with the OS message. The deleted files leave the results and are no longer served by `thumb://` and `media://`. |
+| `undo_recycle` | — | `{ restored: number, failed: {path: string, reason: string}[], results: Results }` | Restores the most recent batch and pops it; call again for the batch before. Rejects when `undoDepth` is 0. The stack lasts until the next scan. Never restores a permanently deleted file. |
 | `open_file` | `{ id: number }` | `null` | Opens the file in the default player. |
 | `reveal_file` | `{ id: number }` | `null` | Opens Explorer with the file selected. |
 | `copy_text` | `{ text: string }` | `null` | Copies the text to the clipboard. |
@@ -199,6 +206,36 @@ The UI does these checks before it calls `recycle`:
 - **Confirmation:** "Move N files (X GB) to the Recycle Bin?"
 - **Whole-group warning:** when every member of a group is ticked, the UI
   warns first and names the groups.
+- When a recycle has refusals because a file would not go to the Recycle Bin,
+  the message adds " Use Delete permanently for these files."
+
+The UI does these checks before it calls `delete_permanently` (the button
+"Delete permanently…", Shift+Delete, or the tile menu item; a ticked tile acts
+on every ticked file, another tile on itself):
+- **Whole-group warning**, as for `recycle`.
+- **Danger confirmation**, with the focus on Cancel: "Delete permanently?" /
+  "N files (SIZE) will be deleted from the disk. They do not go to the Recycle
+  Bin and Undo cannot restore them." / "Cancel", "Delete permanently".
+- It stops the inline playback first, as before `recycle`.
+
+## Keep rule and Best
+
+- The membership of a group does not depend on the Keep rule: the star groups
+  are built around the best-quality file (longest, most pixels, highest bit
+  rate, largest, path), so every member is at or above Min match against that
+  centre.
+- Best (`members[0]`, `referenceId`, relation `"reference"`) is the member that
+  the rule keeps. When that is the centre, nothing changes.
+- Otherwise every other member is measured against Best again: the best stored
+  edge of the pair (exact, then similar, then cut, then the higher
+  similarity), whatever its similarity (the session keeps every edge from 50 %
+  and every exact edge); with no edge, the visual similarity of the two frame
+  fingerprints (relation `"similar"`, also when it is below Min match); when
+  neither is known (no fingerprint: an unreadable file), the values against
+  the centre stay.
+- Member order: Best, then similarity descending, then path.
+- A change of the Keep select fetches `get_results` again under the new rule;
+  the ticks do not change.
 
 ## Events
 

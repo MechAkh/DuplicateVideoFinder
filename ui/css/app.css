@@ -56,6 +56,9 @@ button:disabled { cursor: default; }
 .btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .btn.danger { background: var(--danger); border-color: var(--danger); color: var(--on-danger); font-weight: 600; }
 .btn.danger:hover:not(:disabled) { background: var(--danger-hover); border-color: var(--danger-hover); }
+/* Delete permanently: quiet at rest, the danger colour on hover and focus */
+.btn.danger-quiet:hover:not(:disabled), .btn.danger-quiet:focus-visible { color: var(--text); border-color: var(--danger); }
+.btn.danger.busy:disabled, .btn.danger-quiet.busy:disabled { opacity: .8; cursor: progress; }
 .btn.big { height: 44px; width: 100%; font-size: 14px; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 12px; }
 .btn.cancel-scan { background: var(--surface-2); border-color: var(--border-strong); color: var(--text); }

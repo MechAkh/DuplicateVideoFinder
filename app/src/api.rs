@@ -1,9 +1,10 @@
 //! The JSON types of `docs\api.md`, and the conversion from the engine types.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dvf_core::Session;
 use dvf_core::cache::CacheStats;
+use dvf_logic::KeepRule;
 use dvf_logic::settings::{Settings, SortKey};
 use dvf_media::FfmpegTools;
 use dvf_model::{ErrorKind, MemberRelation, Phase, Progress, SAMPLE_COUNT, ScanError, VideoRecord};
@@ -224,6 +225,16 @@ pub struct RecycleResult {
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct DeleteResult {
+    pub deleted: u32,
+    pub freed_bytes: u64,
+    pub refused: Vec<Refusal>,
+    pub failed: Vec<Refusal>,
+    pub results: Results,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct UndoResult {
     pub restored: u32,
     pub failed: Vec<Refusal>,
@@ -373,9 +384,36 @@ fn mark_best(members: &mut [MemberDto]) {
     }
 }
 
-/// The groups of the session at `threshold`, sorted server side.
-pub fn groups_dto(s: &Session, threshold: f32, sort: SortKey) -> Vec<GroupDto> {
-    s.groups(threshold, sort)
+/// What a `Results` value shows: the Min match, the sort, and the Keep rule that picks Best.
+/// The shell keeps the last one that `get_results` gave (see api.md "Keep rule and Best").
+#[derive(Clone, Debug, PartialEq)]
+pub struct View {
+    pub threshold: f32,
+    pub sort: SortKey,
+    pub rule: KeepRule,
+    /// Used by [`KeepRule::PreferFolder`] only.
+    pub folder: Option<PathBuf>,
+}
+
+impl View {
+    /// The view under the default rule (largest file), with no folder.
+    pub fn new(threshold: f32, sort: SortKey) -> View {
+        View {
+            threshold,
+            sort,
+            rule: KeepRule::default(),
+            folder: None,
+        }
+    }
+
+    fn groups(&self, s: &Session) -> Vec<dvf_model::Group> {
+        s.groups(self.threshold, self.sort, self.rule, self.folder.as_deref())
+    }
+}
+
+/// The groups of the session under the view, sorted server side.
+pub fn groups_dto(s: &Session, view: &View) -> Vec<GroupDto> {
+    view.groups(s)
         .iter()
         .enumerate()
         .map(|(i, g)| {
@@ -403,14 +441,13 @@ pub fn groups_dto(s: &Session, threshold: f32, sort: SortKey) -> Vec<GroupDto> {
 /// recycle batches on the Undo stack, `undo_count` the files of the top one.
 pub fn build_results(
     session: Option<&Session>,
-    threshold: f32,
-    sort: SortKey,
+    view: &View,
     undo_depth: usize,
     undo_count: usize,
 ) -> Results {
-    let groups = session.map_or_else(Vec::new, |s| groups_dto(s, threshold, sort));
+    let groups = session.map_or_else(Vec::new, |s| groups_dto(s, view));
     Results {
-        threshold: f64::from(threshold),
+        threshold: f64::from(view.threshold),
         total_reclaimable_bytes: groups.iter().map(|g| g.reclaimable_bytes).sum(),
         groups,
         undo_available: undo_depth > 0,
@@ -421,8 +458,8 @@ pub fn build_results(
 }
 
 /// The summary of a finished scan at the scan's threshold.
-pub fn summary(s: &Session, threshold: f32, sort: SortKey) -> Summary {
-    let groups = s.groups(threshold, sort);
+pub fn summary(s: &Session, view: &View) -> Summary {
+    let groups = view.groups(s);
     Summary {
         videos: s.videos.len() as u64,
         groups: groups.len() as u64,
@@ -491,7 +528,7 @@ mod tests {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../tests/api_fixture.json")).unwrap();
         let s = crate::testutil::cut_session();
-        let r = build_results(Some(&s), 90.0, SortKey::Space, 0, 0);
+        let r = build_results(Some(&s), &View::new(90.0, SortKey::Space), 0, 0);
         let got = serde_json::to_value(&r).unwrap();
         same_shape(&fixture, &got, "Results");
         // The values of this small case, too.
@@ -511,12 +548,16 @@ mod tests {
         assert_eq!(m[0]["readable"], true);
 
         // An empty session gives no groups and the same top-level keys.
-        let empty = serde_json::to_value(build_results(None, 90.0, SortKey::Space, 3, 2)).unwrap();
+        let empty =
+            serde_json::to_value(build_results(None, &View::new(90.0, SortKey::Space), 3, 2))
+                .unwrap();
         assert_eq!(empty["groups"].as_array().unwrap().len(), 0);
         assert_eq!(empty["undoAvailable"], true);
         assert_eq!(empty["undoDepth"], 3);
         assert_eq!(empty["undoCount"], 2);
-        let none = serde_json::to_value(build_results(None, 90.0, SortKey::Space, 0, 0)).unwrap();
+        let none =
+            serde_json::to_value(build_results(None, &View::new(90.0, SortKey::Space), 0, 0))
+                .unwrap();
         assert_eq!(none["undoAvailable"], false);
     }
 
@@ -524,7 +565,13 @@ mod tests {
     fn unreadable_member_is_marked_and_not_playable() {
         let mut s = crate::testutil::cut_session();
         s.set_unreadable(&[1]);
-        let r = serde_json::to_value(build_results(Some(&s), 90.0, SortKey::Space, 0, 0)).unwrap();
+        let r = serde_json::to_value(build_results(
+            Some(&s),
+            &View::new(90.0, SortKey::Space),
+            0,
+            0,
+        ))
+        .unwrap();
         let m = &r["groups"][0]["members"];
         assert_eq!(m[0]["readable"], true);
         assert_eq!(m[1]["readable"], false);
@@ -549,7 +596,7 @@ mod tests {
         assert_eq!(j["skipped"], 4);
         let mut s = crate::testutil::cut_session();
         s.skipped_online = 7;
-        let j = serde_json::to_value(summary(&s, 90.0, SortKey::Space)).unwrap();
+        let j = serde_json::to_value(summary(&s, &View::new(90.0, SortKey::Space))).unwrap();
         assert_eq!(j["skippedOnline"], 7);
         assert_eq!(j["skippedSameFile"], 0);
     }

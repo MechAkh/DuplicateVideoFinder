@@ -101,7 +101,7 @@ fn file_name(s: &Session, id: u32) -> String {
 type Shown = (String, MemberRelation, f32);
 
 fn describe(s: &Session, threshold: f32) -> Vec<(String, Vec<Shown>)> {
-    s.groups(threshold, SortKey::Path)
+    s.star_groups(threshold, SortKey::Path)
         .iter()
         .map(|g| {
             (

@@ -240,7 +240,7 @@ fn identical_sets_are_fingerprinted_once() {
     assert!(s.videos.iter().enumerate().all(|(i, v)| v.id as usize == i));
     assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
     assert!(s.errors[0].path.ends_with("junk.mkv"));
-    let g = s.groups(90.0, SortKey::Space);
+    let g = s.star_groups(90.0, SortKey::Space);
     assert_eq!(g.len(), 1);
     let rel: Vec<(String, MemberRelation)> = g[0]
         .members
@@ -277,7 +277,7 @@ fn empty_files_never_group() {
     let s = run(&opts(tmp.path(), false), &env(None, None));
     assert_eq!(s.errors.len(), 2);
     assert!(s.videos.is_empty());
-    assert!(s.groups(50.0, SortKey::Path).is_empty());
+    assert!(s.star_groups(50.0, SortKey::Path).is_empty());
     assert_eq!(s.decoded, 0);
 }
 
@@ -349,7 +349,7 @@ fn cut_stage_wiring_with_fake_finder() {
     let s = run(&opts(tmp.path(), false), &env(None, Some(Arc::clone(&cut))));
     assert_eq!(finder.audio_calls.load(Ordering::SeqCst), 0);
     assert_eq!(finder.edge_calls.load(Ordering::SeqCst), 0);
-    assert!(s.groups(50.0, SortKey::Path).is_empty());
+    assert!(s.star_groups(50.0, SortKey::Path).is_empty());
 
     // On: one audio call per content, one find_edges call, and the edge shows.
     let s = run(&opts(tmp.path(), true), &env(None, Some(cut)));
@@ -357,7 +357,7 @@ fn cut_stage_wiring_with_fake_finder() {
     assert_eq!(finder.edge_calls.load(Ordering::SeqCst), 1);
     let seen = lock(&finder.seen).clone();
     assert_eq!(seen.iter().map(|v| v.0).collect::<Vec<_>>(), [0, 1]);
-    let g = s.groups(90.0, SortKey::Path);
+    let g = s.star_groups(90.0, SortKey::Path);
     assert_eq!(g.len(), 1);
     assert_eq!(name(&s, g[0].reference), "long.mp4");
     let m = &g[0].members[1];
@@ -371,7 +371,7 @@ fn cut_stage_wiring_with_fake_finder() {
         .unwrap()
         .id;
     assert_eq!(m.cut.as_ref().unwrap().shorter, short_id);
-    assert!(s.groups(95.0, SortKey::Path).is_empty());
+    assert!(s.star_groups(95.0, SortKey::Path).is_empty());
 }
 
 #[test]
@@ -389,8 +389,8 @@ fn cache_hits_and_stale_rows() {
     let s2 = run(&opts(&dir, false), &e);
     assert_eq!((s2.decoded, s2.cache_hits), (0, 2));
     assert_eq!(
-        s1.groups(90.0, SortKey::Path),
-        s2.groups(90.0, SortKey::Path)
+        s1.star_groups(90.0, SortKey::Path),
+        s2.star_groups(90.0, SortKey::Path)
     );
     assert_eq!(s1.videos, s2.videos);
     assert_eq!(e.cache.as_ref().unwrap().stats().rows, 3);
@@ -766,7 +766,7 @@ fn unreadable_exact_copies_form_a_group() {
     }
 
     let bad_group = |th: f32| {
-        let gs = s.groups(th, SortKey::Path);
+        let gs = s.star_groups(th, SortKey::Path);
         let g = gs
             .iter()
             .find(|g| g.members.iter().any(|m| m.video == 0))

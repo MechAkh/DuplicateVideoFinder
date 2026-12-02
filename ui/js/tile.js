@@ -31,7 +31,7 @@ export function posterIndex(frames) { return Math.floor(frames / 2); }
 
 function relationBadge(m) {
   switch (m.relation) {
-    case "reference": return h("span", { class: "badge best", title: "The reference copy of this group" }, "Best");
+    case "reference": return h("span", { class: "badge best", title: "The copy that the Keep rule keeps" }, "Best");
     case "exact": return h("span", { class: "badge exact" }, "Exact copy");
     case "similar": return h("span", { class: "badge similar" }, `Similar ${formatPercent(m.similarity)}`);
     case "cut": return h("span", { class: "badge cut" }, `Cut copy ${formatPercent(m.similarity)}`);
@@ -157,7 +157,7 @@ export function createTile(m, gi, mi, ctx) {
     h("div", { class: "tfolder", title: m.folder }, elideMiddle(m.folder, capW, FOLDER_FONT)),
     h("div", { class: "tmeta" }, h("span", null, formatSize(m.size)), h("span", null, formatDate(m.mtime))),
     chips,
-    ctx.hasCut ? h("div", { class: "cutline" }, m.cut ? cutLabel(m.cut, ctx.refDuration) : "") : null);
+    ctx.hasCut ? h("div", { class: "cutline" }, m.cut ? cutLabel(m.cut, Math.max(m.duration || 0, ctx.refDuration || 0)) : "") : null);
 
   const tile = h("div", {
     class: `tile${ticked ? " ticked" : ""}`,

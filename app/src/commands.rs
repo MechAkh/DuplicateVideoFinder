@@ -10,7 +10,7 @@ use dvf_core::cache::Cache;
 use dvf_core::{ScanAbort, ScanEnv, ScanOptions, Session};
 use dvf_cut::AudioCutFinder;
 use dvf_logic::KeepRule;
-use dvf_logic::settings::{self, SortKey, THRESHOLD_MAX, THRESHOLD_MIN, Theme};
+use dvf_logic::settings::{self, THRESHOLD_MAX, THRESHOLD_MIN, Theme};
 use dvf_model::{CancelToken, CutFinder, Phase, Progress};
 use dvf_shell::{RecycleReport, RecycledItem, RestoreReport};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -18,8 +18,8 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::api::{
-    self, AppStateDto, CacheStatsDto, FfmpegStatus, ProgressDto, RecycleResult, Refusal, Results,
-    ScanErrorDto, ScanFinished, UndoResult,
+    self, AppStateDto, CacheStatsDto, DeleteResult, FfmpegStatus, ProgressDto, RecycleResult,
+    Refusal, Results, ScanErrorDto, ScanFinished, UndoResult, View,
 };
 use crate::protocols::file_stamp;
 use crate::state::{AppState, ScanHandle, Shared, UndoRecord, locate_for};
@@ -66,10 +66,10 @@ fn cache_stats(st: &AppState) -> CacheStatsDto {
 }
 
 fn results_now(st: &AppState) -> Results {
-    let (threshold, sort) = st.view();
+    let view = st.view();
     let (depth, count) = st.undo_info();
     let s = st.session();
-    api::build_results(s.as_ref(), threshold, sort, depth, count)
+    api::build_results(s.as_ref(), &view, depth, count)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -152,10 +152,10 @@ pub fn normalize_dropped_paths(paths: &[String]) -> Vec<String> {
 }
 
 /// The sprite jobs of the background fill: the group members in the order of the sort.
-pub fn fill_specs(s: &Session, threshold: f32, sort: SortKey) -> Vec<SpriteSpec> {
+pub fn fill_specs(s: &Session, view: &View) -> Vec<SpriteSpec> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for g in s.groups(threshold, sort) {
+    for g in s.groups(view.threshold, view.sort, view.rule, view.folder.as_deref()) {
         for m in &g.members {
             // An unreadable file has no sprite to make.
             if !seen.insert(m.video) || !s.is_readable(m.video) {
@@ -359,13 +359,16 @@ fn run_scan(
     };
     let result = dvf_core::scan(&opts, &env, &progress, &cancel);
     drop(env);
-    let sort = st.view().1;
+    let view = View {
+        threshold,
+        ..st.view()
+    };
     let (finished, fill) = match result {
         Ok(session) => {
-            let summary = api::summary(&session, threshold, sort);
-            let fill = fill_specs(&session, threshold, sort);
+            let summary = api::summary(&session, &view);
+            let fill = fill_specs(&session, &view);
             *st.session_mut() = Some(session);
-            st.set_view(threshold, sort);
+            st.set_view(view);
             (
                 ScanFinished {
                     status: "done",
@@ -411,10 +414,37 @@ pub async fn get_results(
     state: State<'_, Shared>,
     threshold: f64,
     sort: String,
+    rule: KeepRule,
+    folder: Option<String>,
 ) -> Result<Results, String> {
     let st = state.inner().clone();
-    st.set_view(clamp_threshold(threshold), api::parse_sort(&sort));
+    // Remembered for the Results of recycle, undo_recycle and delete_permanently.
+    st.set_view(View {
+        threshold: clamp_threshold(threshold),
+        sort: api::parse_sort(&sort),
+        rule,
+        folder: folder.map(PathBuf::from),
+    });
     blocking(move || Ok(results_now(&st))).await
+}
+
+#[tauri::command]
+pub async fn select_exact(
+    state: State<'_, Shared>,
+    rule: KeepRule,
+    folder: Option<String>,
+    threshold: f64,
+) -> Result<Vec<u32>, String> {
+    let st = state.inner().clone();
+    let t = clamp_threshold(threshold);
+    blocking(move || {
+        let folder = folder.map(PathBuf::from);
+        Ok(st
+            .session()
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.select_exact(t, rule, folder.as_deref())))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -496,6 +526,72 @@ pub fn recycle_blocking(
         recycled,
         freed_bytes: freed,
         refused,
+        results: results_now(st),
+    })
+}
+
+#[tauri::command]
+pub async fn delete_permanently(
+    state: State<'_, Shared>,
+    ids: Vec<u32>,
+) -> Result<DeleteResult, String> {
+    let st = state.inner().clone();
+    blocking(move || delete_permanently_blocking(&st, &ids, remove_permanently)).await
+}
+
+/// Deletes one file from the disk, without the Recycle Bin. A read-only file is not
+/// deleted ("Access is denied", os error 5): `std::fs::remove_file` on Windows would remove
+/// it, and no attribute is ever cleared. std adds the `\\?\` prefix for a long path itself.
+pub fn remove_permanently(path: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path)?.permissions().readonly() {
+        return Err(std::io::Error::from_raw_os_error(5)); // ERROR_ACCESS_DENIED
+    }
+    std::fs::remove_file(path)
+}
+
+/// The permanent delete: the same guard as the recycle, then `remover`
+/// ([`remove_permanently`]) on each allowed file, then the bookkeeping. No undo batch: the
+/// undo stack does not change. The deleted ids leave the active set, so the protocols no
+/// longer serve them. The remover is injected for the tests.
+pub fn delete_permanently_blocking(
+    st: &AppState,
+    ids: &[u32],
+    remover: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<DeleteResult, String> {
+    if st.is_scanning() {
+        return Err("A scan is running.".into());
+    }
+    let outcome = {
+        let s = st.session();
+        recycle_guard(s.as_ref(), ids, file_stamp)
+    };
+    let mut gone_ids = Vec::new();
+    let mut freed = 0u64;
+    let mut failed = Vec::new();
+    for (id, path) in &outcome.allowed {
+        match remover(path) {
+            Ok(()) => {
+                gone_ids.push(*id);
+                freed += st
+                    .session()
+                    .as_ref()
+                    .and_then(|s| s.videos.get(*id as usize))
+                    .map_or(0, |v| v.file.size);
+            }
+            Err(e) => failed.push(Refusal {
+                path: path.to_string_lossy().into_owned(),
+                reason: e.to_string(),
+            }),
+        }
+    }
+    if let Some(s) = st.session_mut().as_mut() {
+        s.take_videos(&gone_ids);
+    }
+    Ok(DeleteResult {
+        deleted: gone_ids.len() as u32,
+        freed_bytes: freed,
+        refused: outcome.refused,
+        failed,
         results: results_now(st),
     })
 }
@@ -848,6 +944,123 @@ mod tests {
         undo_blocking(&st, fake_restore(&log)).unwrap();
         let r = undo_blocking(&st, |_| panic!("restorer called"));
         assert_eq!(r.err().as_deref(), Some(NOTHING_TO_UNDO));
+    }
+
+    #[test]
+    fn delete_permanently_removes_files_without_undo() {
+        let d = TempDir::new("permdel");
+        let (st, paths) = four_files(&d);
+        // One recycle batch first: the permanent delete must leave it alone.
+        recycle_blocking(&st, &[3], fake_recycle).unwrap();
+        assert_eq!(st.undo_info(), (1, 1));
+        // The file of id 2 changes after the scan: refused, never touched.
+        std::fs::write(&paths[2], b"0123456789+").unwrap();
+
+        let r = delete_permanently_blocking(&st, &[0, 2, 3, 9], remove_permanently).unwrap();
+        assert_eq!(r.deleted, 1);
+        assert_eq!(r.freed_bytes, 10);
+        assert!(!paths[0].exists(), "removed from the disk");
+        assert!(paths[1].exists() && paths[2].exists());
+        let reasons: Vec<&str> = r.refused.iter().map(|x| x.reason.as_str()).collect();
+        assert_eq!(reasons, [REASON_CHANGED, REASON_UNKNOWN, REASON_UNKNOWN]);
+        assert!(r.failed.is_empty());
+        // No undo entry; the earlier batch is still on top.
+        assert_eq!(st.undo_info(), (1, 1));
+        assert_eq!(r.results.undo_depth, 1);
+        // The id leaves the active set: the protocols no longer serve it.
+        assert!(!st.session().as_ref().unwrap().is_video_active(0));
+        // Undo restores the recycle batch only.
+        let log = RefCell::new(Vec::new());
+        undo_blocking(&st, fake_restore(&log)).unwrap();
+        assert_eq!(*log.borrow(), vec![vec![paths[3].clone()]]);
+        assert!(!st.session().as_ref().unwrap().is_video_active(0));
+        assert!(st.session().as_ref().unwrap().is_video_active(3));
+    }
+
+    #[test]
+    fn delete_permanently_read_only_file_fails() {
+        let d = TempDir::new("permro");
+        let (st, paths) = four_files(&d);
+        let mut perm = std::fs::metadata(&paths[1]).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&paths[1], perm).unwrap();
+
+        let r = delete_permanently_blocking(&st, &[1], remove_permanently).unwrap();
+        assert_eq!(r.deleted, 0);
+        assert_eq!(r.failed.len(), 1);
+        assert!(
+            r.failed[0].reason.contains("os error 5"),
+            "{}",
+            r.failed[0].reason
+        );
+        assert!(paths[1].exists(), "a read-only file is not deleted");
+        // The attribute is not cleared.
+        assert!(
+            std::fs::metadata(&paths[1])
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        assert!(st.session().as_ref().unwrap().is_video_active(1));
+
+        // A remover error (a locked file) goes to failed with the OS message.
+        let r =
+            delete_permanently_blocking(&st, &[2], |_| Err(std::io::Error::from_raw_os_error(32)))
+                .unwrap();
+        assert_eq!(r.failed.len(), 1);
+        assert!(r.failed[0].reason.contains("os error 32"));
+
+        // Clean up so the temp folder can go.
+        let mut perm = std::fs::metadata(&paths[1]).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(&paths[1], perm).unwrap();
+    }
+
+    #[test]
+    fn delete_permanently_rejects_while_scanning() {
+        let d = TempDir::new("permscan");
+        let (st, paths) = four_files(&d);
+        *st.scan() = Some(ScanHandle {
+            cancel: CancelToken::new(),
+            thread: None,
+        });
+        let r = delete_permanently_blocking(&st, &[0], |_| panic!("remover called"));
+        assert!(r.is_err());
+        assert!(paths[0].exists());
+        *st.scan() = None;
+    }
+
+    #[test]
+    fn results_follow_the_remembered_rule() {
+        let d = TempDir::new("viewrule");
+        let paths: Vec<PathBuf> = ["a.mp4", "b.mp4", "c.mp4"]
+            .iter()
+            .map(|n| d.path().join(n))
+            .collect();
+        for (i, p) in paths.iter().enumerate() {
+            std::fs::write(p, vec![b'x'; 10 * (3 - i)]).unwrap();
+        }
+        let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let (session, _) = session_with(&refs);
+        let st = state_with(d.path(), session);
+        // The settings' rule (largest file): Best is a, the star centre.
+        let r = results_now(&st);
+        assert_eq!(r.groups[0].reference_id, 0);
+        assert_eq!(r.groups[0].reclaimable_bytes, 30);
+        st.set_view(View {
+            rule: KeepRule::SmallestFile,
+            ..st.view()
+        });
+        let r = results_now(&st);
+        assert_eq!(r.groups[0].reference_id, 2);
+        assert_eq!(r.groups[0].reclaimable_bytes, 50);
+        // recycle and the permanent delete return the Results under the remembered rule.
+        let r = recycle_blocking(&st, &[1], fake_recycle).unwrap();
+        assert_eq!(r.results.groups[0].reference_id, 2);
+        let r = delete_permanently_blocking(&st, &[], |_| panic!("remover called")).unwrap();
+        assert_eq!(r.results.groups[0].reference_id, 2);
+        assert_eq!(r.deleted, 0);
     }
 
     #[test]

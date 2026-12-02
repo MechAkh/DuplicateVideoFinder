@@ -196,6 +196,112 @@ pub fn build_groups(nodes: &[NodeKey], edges: &[Edge], threshold: f32) -> Vec<Gr
     groups
 }
 
+/// The best edge of each pair (by the same order as [`build_groups`]), whatever its
+/// similarity. The key is (smaller id, larger id); edges with `a == b` are ignored.
+pub fn best_edges(edges: &[Edge]) -> HashMap<(u32, u32), &Edge> {
+    let mut best: HashMap<(u32, u32), &Edge> = HashMap::new();
+    for e in edges {
+        if e.a == e.b {
+            continue;
+        }
+        let key = (e.a.min(e.b), e.a.max(e.b));
+        best.entry(key)
+            .and_modify(|cur| {
+                if edge_order(e, cur) == Ordering::Greater {
+                    *cur = e;
+                }
+            })
+            .or_insert(e);
+    }
+    best
+}
+
+/// The group with member `keeper` as its reference ("Best"). The membership does not change.
+///
+/// Every other member m is measured against the new reference b again:
+/// - the best stored edge between b and m (`best`, from [`best_edges`]), whatever its
+///   similarity, gives the relation, the similarity and the cut info;
+/// - with no stored edge, `visual(b, m)` (the scan's visual similarity) gives a "similar"
+///   member with that value, also below the threshold;
+/// - when neither is known, the member keeps what it had against the old reference.
+///
+/// The order: the reference, then similarity descending, then path, then id. With
+/// `keeper == 0` (or out of range) the group is returned unchanged.
+pub fn rereference(
+    g: &Group,
+    keeper: usize,
+    nodes: &[NodeKey],
+    best: &HashMap<(u32, u32), &Edge>,
+    visual: impl Fn(u32, u32) -> Option<f32>,
+) -> Group {
+    if keeper == 0 || keeper >= g.members.len() {
+        return g.clone();
+    }
+    let b = g.members[keeper].video;
+    let mut members: Vec<Member> = g
+        .members
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != keeper)
+        .map(|(_, m)| {
+            if let Some(e) = best.get(&(b.min(m.video), b.max(m.video))) {
+                Member {
+                    video: m.video,
+                    relation: match e.relation {
+                        Relation::Exact => MemberRelation::Exact,
+                        Relation::Similar => MemberRelation::Similar,
+                        Relation::Cut => MemberRelation::Cut,
+                    },
+                    similarity: e.similarity,
+                    cut: if e.relation == Relation::Cut {
+                        e.cut.clone()
+                    } else {
+                        None
+                    },
+                }
+            } else if let Some(s) = visual(b, m.video) {
+                Member {
+                    video: m.video,
+                    relation: MemberRelation::Similar,
+                    similarity: s,
+                    cut: None,
+                }
+            } else if m.relation == MemberRelation::Reference {
+                // Cannot happen: the edge to the old reference always exists. Keep it honest.
+                Member {
+                    relation: MemberRelation::Similar,
+                    ..m.clone()
+                }
+            } else {
+                m.clone()
+            }
+        })
+        .collect();
+    members.sort_unstable_by(|x, y| {
+        y.similarity
+            .total_cmp(&x.similarity)
+            .then_with(|| {
+                nodes[x.video as usize]
+                    .path
+                    .cmp(&nodes[y.video as usize].path)
+            })
+            .then(x.video.cmp(&y.video))
+    });
+    members.insert(
+        0,
+        Member {
+            video: b,
+            relation: MemberRelation::Reference,
+            similarity: 100.0,
+            cut: None,
+        },
+    );
+    Group {
+        reference: b,
+        members,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,5 +589,128 @@ mod tests {
         println!("build_groups: {} groups in {:?}", g.len(), elapsed);
         assert!(!g.is_empty());
         assert!(elapsed.as_millis() < 50, "took {elapsed:?}");
+    }
+
+    fn cut(shorter: u32, coverage: f64) -> Option<CutInfo> {
+        Some(CutInfo {
+            shorter,
+            offset_secs: 12.0,
+            overlap_secs: 60.0,
+            coverage,
+        })
+    }
+
+    /// Centre 0 with members 2 (exact), 1, 5, 3 (cut), 4; then the edges of member 1.
+    fn reref_fixture() -> (Vec<NodeKey>, Vec<Edge>) {
+        let nodes = vec![
+            node(100.0, "a"),
+            node(90.0, "b"),
+            node(90.0, "c"),
+            node(90.0, "d"),
+            node(90.0, "e"),
+            node(90.0, "f"),
+        ];
+        let mut c03 = edge(0, 3, Relation::Cut, 92.0);
+        c03.cut = cut(3, 0.5);
+        let mut c13 = edge(3, 1, Relation::Cut, 88.0);
+        c13.cut = cut(1, 0.75);
+        let edges = vec![
+            edge(0, 1, Relation::Similar, 95.0),
+            edge(0, 2, Relation::Exact, 100.0),
+            c03,
+            edge(0, 4, Relation::Similar, 91.0),
+            edge(0, 5, Relation::Similar, 93.0),
+            // Pair 1–2: a weaker similar edge below the threshold and a better one.
+            edge(2, 1, Relation::Similar, 55.0),
+            edge(1, 2, Relation::Similar, 70.0),
+            c13,
+            // No edge 1–4 (the visual fallback) and none 1–5 (the old values).
+        ];
+        (nodes, edges)
+    }
+
+    #[test]
+    fn rereference_measures_against_the_new_best() {
+        let (nodes, edges) = reref_fixture();
+        let g = build_groups(&nodes, &edges, 90.0);
+        assert_eq!(g.len(), 1);
+        assert_eq!(ids(&g[0]), vec![0, 2, 1, 5, 3, 4]);
+        let best = best_edges(&edges);
+        let visual = |a: u32, b: u32| ((a.min(b), a.max(b)) == (1, 4)).then_some(42.0);
+
+        // Keeper at index 0: unchanged.
+        assert_eq!(rereference(&g[0], 0, &nodes, &best, visual), g[0]);
+
+        let keeper = g[0].members.iter().position(|m| m.video == 1).unwrap();
+        let r = rereference(&g[0], keeper, &nodes, &best, visual);
+        assert_eq!(r.reference, 1);
+        let got: Vec<(u32, MemberRelation, f32)> = r
+            .members
+            .iter()
+            .map(|m| (m.video, m.relation, m.similarity))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (1, MemberRelation::Reference, 100.0),
+                (0, MemberRelation::Similar, 95.0),
+                (5, MemberRelation::Similar, 93.0), // no edge, no fingerprint: old values
+                (3, MemberRelation::Cut, 88.0),
+                (2, MemberRelation::Similar, 70.0), // the best edge, below the threshold
+                (4, MemberRelation::Similar, 42.0), // the visual fallback
+            ]
+        );
+        assert!(r.members[0].cut.is_none());
+        // The cut info comes from the 1–3 edge, not from the old 0–3 edge.
+        assert_eq!(r.members[3].cut, cut(1, 0.75));
+        assert!(
+            r.members
+                .iter()
+                .filter(|m| m.video != 3)
+                .all(|m| m.cut.is_none())
+        );
+        // Same membership.
+        let mut a = ids(&g[0]);
+        let mut b = ids(&r);
+        a.sort_unstable();
+        b.sort_unstable();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn rereference_old_values_keep_cut_info() {
+        // Keeper 1 has no edge and no fingerprint pair with 3: 3 keeps its cut against 0.
+        let (nodes, mut edges) = reref_fixture();
+        edges.retain(|e| !(e.a.min(e.b) == 1 && e.a.max(e.b) == 3));
+        let g = build_groups(&nodes, &edges, 90.0);
+        let keeper = g[0].members.iter().position(|m| m.video == 1).unwrap();
+        let r = rereference(&g[0], keeper, &nodes, &best_edges(&edges), |_, _| None);
+        let m3 = r.members.iter().find(|m| m.video == 3).unwrap();
+        assert_eq!(m3.relation, MemberRelation::Cut);
+        assert_eq!(m3.similarity, 92.0);
+        assert_eq!(m3.cut, cut(3, 0.5));
+        // An exact pair stays exact against the new Best.
+        let keeper = g[0].members.iter().position(|m| m.video == 2).unwrap();
+        let r = rereference(&g[0], keeper, &nodes, &best_edges(&edges), |_, _| None);
+        assert_eq!(r.members[0].video, 2);
+        assert_eq!(r.members[1].video, 0);
+        assert_eq!(r.members[1].relation, MemberRelation::Exact);
+    }
+
+    #[test]
+    fn best_edges_prefers_exact_then_similar() {
+        let edges = vec![
+            edge(0, 1, Relation::Cut, 99.0),
+            edge(1, 0, Relation::Similar, 80.0),
+            edge(0, 1, Relation::Similar, 85.0),
+            edge(2, 3, Relation::Similar, 99.0),
+            edge(3, 2, Relation::Exact, 100.0),
+            edge(4, 4, Relation::Exact, 100.0),
+        ];
+        let b = best_edges(&edges);
+        assert_eq!(b.len(), 2);
+        assert_eq!(b[&(0, 1)].relation, Relation::Similar);
+        assert_eq!(b[&(0, 1)].similarity, 85.0);
+        assert_eq!(b[&(2, 3)].relation, Relation::Exact);
     }
 }

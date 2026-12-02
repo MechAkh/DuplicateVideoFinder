@@ -1,6 +1,7 @@
 // Mock backend: same command names and shapes as docs/api.md, with fake data.
 // Scenarios (?mock=): empty, three (default), many, scanning, noffmpeg.
 // Add &pick=cancel to make pick_folder return null (the user cancelled the dialog).
+// The file that refuses the Recycle Bin also fails the permanent delete ("Access is denied").
 
 const FRAMES = 16;
 const SPRITE_VARIANTS = 24;
@@ -220,7 +221,63 @@ export async function createMockBackend(scenario) {
     noffmpeg: ["D:\\Videos\\Family", "E:\\Backup\\Phone 2023"],
   }[scenario] || [];
 
-  function results(threshold, sort) {
+  // The Keep rule and folder of the last get_results (recycle, undo and the permanent delete use them).
+  let view = { rule: settings.keepRule, folder: null };
+
+  /** The index the rule keeps; the highest key wins, ties go to the lowest index (api.md KeepRule). */
+  function keeperIndex(members, rule, folder) {
+    if (rule === "prefer_folder") {
+      if (!folder) return 0;
+      // case-insensitive prefix on a path-separator boundary
+      const f = folder.replace(/[\\/]+$/, "").toLowerCase() + "\\";
+      const i = members.findIndex((m) => m.path.toLowerCase().startsWith(f));
+      return i < 0 ? 0 : i;
+    }
+    const key = {
+      largest_file: (m) => m.size, smallest_file: (m) => -m.size,
+      highest_resolution: (m) => m.width * m.height, lowest_resolution: (m) => -(m.width * m.height),
+      longest: (m) => m.duration, shortest: (m) => -m.duration,
+      newest: (m) => m.mtime, oldest: (m) => -m.mtime,
+      highest_bitrate: (m) => m.bitRate, lowest_bitrate: (m) => -m.bitRate,
+    }[rule];
+    if (!key) return 0;
+    let best = 0;
+    members.forEach((m, i) => { if (key(m) > key(members[best])) best = i; });
+    return best;
+  }
+
+  // The relation of a star member to the star centre (member 0 of the star).
+  const starRel = (m, i) => (i === 0 ? "reference" : m.relation);
+  const isExactInStar = (m, i) => starRel(m, i) === "reference" || starRel(m, i) === "exact";
+
+  /**
+   * The star group under the rule: Best (the keeper) first, the others measured again against
+   * Best. The mock has no pair edges, so it estimates: two byte-identical copies stay exact; the
+   * old centre gets the relation Best had to it (a cut flips its offset); any other member gets
+   * the lower of the two similarities to the centre.
+   */
+  function underRule(ms, rule, folder) {
+    const k = keeperIndex(ms, rule, folder);
+    const strip = ({ _removed, ...m }) => m;
+    if (k === 0) return ms.map((m, i) => (i === 0 ? { ...strip(m), relation: "reference", similarity: 100, cut: null } : strip(m)));
+    const best = ms[k];
+    const others = [];
+    ms.forEach((m, i) => {
+      if (i === k) return;
+      const o = strip(m);
+      if (isExactInStar(m, i) && isExactInStar(best, k)) others.push({ ...o, relation: "exact", similarity: 100, cut: null });
+      else if (i === 0) {
+        others.push(best.relation === "cut"
+          ? { ...o, relation: "cut", similarity: best.similarity, cut: { ...best.cut, offsetSecs: -best.cut.offsetSecs } }
+          : { ...o, relation: "similar", similarity: best.similarity, cut: null });
+      } else others.push({ ...o, relation: "similar", similarity: Math.min(m.similarity, best.similarity), cut: null });
+    });
+    others.sort((a, b) => b.similarity - a.similarity || a.path.localeCompare(b.path));
+    return [{ ...strip(best), relation: "reference", similarity: 100, cut: null }, ...others];
+  }
+
+  // raw: the groups with their star (_star), for autoselect and select_exact
+  function results(threshold, sort, rule = view.rule, folder = view.folder, raw = false) {
     const groups = [];
     let gid = 1;
     for (const g of data.groups) {
@@ -229,13 +286,11 @@ export async function createMockBackend(scenario) {
       const ref = alive[0];
       const ms = [ref, ...alive.slice(1).filter((m) => m.similarity >= threshold)];
       if (ms.length < 2) continue;
-      const total = ms.reduce((a, m) => a + m.size, 0);
-      const largest = Math.max(...ms.map((m) => m.size));
+      const members = underRule(ms, rule, folder);
+      const total = members.reduce((a, m) => a + m.size, 0);
       groups.push({
-        id: gid++, referenceId: ref.id, reclaimableBytes: total - largest,
-        members: ms.map(({ _removed, ...m }, i) => (i === 0
-          ? { ...m, relation: "reference", similarity: 100, cut: null }
-          : m)),
+        id: gid++, referenceId: members[0].id, reclaimableBytes: total - members[0].size,
+        members, _star: ms,
       });
     }
     const minSim = (g) => Math.min(...g.members.map((m) => m.similarity));
@@ -246,8 +301,9 @@ export async function createMockBackend(scenario) {
       path: (a, b) => a.members[0].path.localeCompare(b.members[0].path),
     }[sort] || ((a, b) => b.reclaimableBytes - a.reclaimableBytes);
     groups.sort(cmp);
+    if (raw) return groups;
     return {
-      threshold, groups,
+      threshold, groups: groups.map(({ _star, ...g }) => g),
       totalReclaimableBytes: groups.reduce((a, g) => a + g.reclaimableBytes, 0),
       undoAvailable: undoStack.length > 0, undoDepth: undoStack.length,
       undoCount: undoStack.length ? undoStack[undoStack.length - 1].length : 0,
@@ -310,7 +366,7 @@ export async function createMockBackend(scenario) {
 
   const commands = {
     async get_app_state() {
-      return { appVersion: "2.0.0", ffmpeg, settings: { ...settings }, cache: { ...cache }, scanning, hasResults };
+      return { appVersion: "2.1.0", ffmpeg, settings: { ...settings }, cache: { ...cache }, scanning, hasResults };
     },
     async save_settings({ settings: s }) {
       const t = Math.round(Number(s.threshold));
@@ -354,36 +410,45 @@ export async function createMockBackend(scenario) {
       if (scanning) { scanning = false; setTimeout(() => emit("scan://finished", { status: "cancelled", message: null, summary: null }), 50); }
       return null;
     },
-    async get_results({ threshold, sort }) {
+    async get_results({ threshold, sort, rule, folder }) {
       await delay(20);
+      if (rule !== undefined && !KEEP.includes(rule)) throw `Unknown keep rule: ${rule}`;
       settings.threshold = threshold; settings.sort = sort;
+      view = { rule: rule ?? view.rule, folder: rule === "prefer_folder" ? folder : null };
       return results(threshold, sort);
     },
+    // every member but member 0 (Best) of each group under the rule
     async autoselect({ rule, folder, threshold }) {
       if (!KEEP.includes(rule)) throw `Unknown keep rule: ${rule}`;
-      // the member with the highest key is kept; ties go to the lowest member index
-      const key = {
-        largest_file: (m) => m.size, smallest_file: (m) => -m.size,
-        highest_resolution: (m) => m.width * m.height, lowest_resolution: (m) => -(m.width * m.height),
-        longest: (m) => m.duration, shortest: (m) => -m.duration,
-        newest: (m) => m.mtime, oldest: (m) => -m.mtime,
-        highest_bitrate: (m) => m.bitRate, lowest_bitrate: (m) => -m.bitRate,
-      }[rule];
-      let inside = null;
-      if (rule === "prefer_folder") {
-        if (!folder) throw "Choose a folder for “Prefer a folder”.";
-        // case-insensitive prefix on a path-separator boundary
-        const f = folder.replace(/[\\/]+$/, "").toLowerCase() + "\\";
-        inside = (m) => m.path.toLowerCase().startsWith(f);
-      }
+      if (rule === "prefer_folder" && !folder) throw "Choose a folder for “Prefer a folder”.";
+      return results(threshold, settings.sort, rule, folder).groups.flatMap((g) => g.members.slice(1).map((m) => m.id));
+    },
+    // the byte-identical copies: one file of each identical set is kept (Best when it is in the set)
+    async select_exact({ rule, folder, threshold }) {
+      if (!KEEP.includes(rule)) throw `Unknown keep rule: ${rule}`;
       const ids = [];
-      for (const g of results(threshold, settings.sort).groups) {
-        let keep = g.members[0];
-        if (inside) keep = g.members.find(inside) || g.members[0];
-        else for (const m of g.members) if (key(m) > key(keep)) keep = m;
-        for (const m of g.members) if (m !== keep) ids.push(m.id);
+      for (const g of results(threshold, settings.sort, rule, folder, true)) {
+        const set = g._star.filter((m, i) => isExactInStar(m, i));
+        if (set.length < 2) continue;
+        const keep = set.some((m) => m.id === g.members[0].id) ? g.members[0].id : set[keeperIndex(set, rule, folder)].id;
+        for (const m of g.members) if (m.id !== keep && set.some((s) => s.id === m.id)) ids.push(m.id);
       }
       return ids;
+    },
+    // no Recycle Bin, no undo; the file that data.refuse marks fails like a locked file
+    async delete_permanently({ ids }) {
+      await delay(250);
+      if (scanning) throw "A scan is running.";
+      const byId = new Map(allMembers().map((m) => [m.id, m]));
+      const failed = [];
+      let deleted = 0, freed = 0;
+      for (const id of ids) {
+        const m = byId.get(id);
+        if (!m || m._removed) continue;
+        if (data.refuse.has(id)) { failed.push({ path: m.path, reason: "Access is denied. (os error 5)" }); continue; }
+        m._removed = true; deleted++; freed += m.size;
+      }
+      return { deleted, freedBytes: freed, refused: [], failed, results: current() };
     },
     async recycle({ ids }) {
       await delay(250);

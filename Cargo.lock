@@ -1001,7 +1001,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dvf-app"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "blake3",
  "dvf-core",
@@ -1023,7 +1023,7 @@ dependencies = [
 
 [[package]]
 name = "dvf-cli"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "dvf-core",
  "dvf-cut",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "dvf-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "blake3",
  "dvf-logic",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "dvf-cut"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "dvf-logic",
  "dvf-media",
@@ -1059,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "dvf-logic"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "dvf-model",
  "serde",
@@ -1068,7 +1068,7 @@ dependencies = [
 
 [[package]]
 name = "dvf-media"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "dvf-media",
  "dvf-model",
@@ -1078,7 +1078,7 @@ dependencies = [
 
 [[package]]
 name = "dvf-model"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1086,7 +1086,7 @@ dependencies = [
 
 [[package]]
 name = "dvf-shell"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "windows",
  "windows-core",
@@ -1977,7 +1977,7 @@ dependencies = [
 
 [[package]]
 name = "icongen"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ico",
  "resvg",

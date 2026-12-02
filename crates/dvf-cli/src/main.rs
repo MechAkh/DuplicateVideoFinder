@@ -14,6 +14,7 @@ use std::time::Instant;
 use dvf_core::cache::Cache;
 use dvf_core::{ScanEnv, ScanOptions, Session, scan};
 use dvf_cut::AudioCutFinder;
+use dvf_logic::KeepRule;
 use dvf_logic::settings::{SortKey, THRESHOLD_DEFAULT, THRESHOLD_MAX, THRESHOLD_MIN};
 use dvf_media::{FfmpegTools, locate, probe, visual_fingerprint};
 use dvf_model::{CancelToken, CutFinder, Group, MemberRelation, Phase};
@@ -220,7 +221,8 @@ fn cmd_scan(args: Vec<String>) -> ExitCode {
         }
     };
 
-    let groups = s.groups(a.threshold, a.sort);
+    // Best is the largest file, so "reclaimable" is the total minus the largest member.
+    let groups = s.groups(a.threshold, a.sort, KeepRule::LargestFile, None);
     let duplicates: usize = groups.iter().map(|g| g.members.len() - 1).sum();
     let reclaimable: u64 = groups.iter().map(|g| s.reclaimable_bytes(g)).sum();
     println!("ffmpeg:          {}", env.tools.version);
