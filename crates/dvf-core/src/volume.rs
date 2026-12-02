@@ -1,4 +1,4 @@
-//! Volume classes and the number of files worked on at once per volume (spec §6.10).
+//! Volume classes and the number of files worked on at once per volume.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -40,7 +40,7 @@ pub fn classify(path: &Path) -> VolumeClass {
 /// How many files of one volume are worked on at the same time.
 pub fn concurrency(c: VolumeClass, cores: usize) -> usize {
     match c {
-        // docs\probes.md (T2), "Eight files at the same time": eight extractions at once gave
+        // docs\probes.md, "Eight files at the same time": eight extractions at once gave
         // the best measured throughput (1080p 1.06 s/file, 4K HEVC 9.03 s/file). Each running
         // extraction already splits the cores between the running extractions
         // (`max(1, cores / running)` decoder threads), so more than eight slots add memory and
@@ -196,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "prints the class of each drive letter of this PC"]
+    #[ignore = "prints the class of each drive letter of the computer it runs on"]
     fn print_volume_classes() {
         for c in 'A'..='Z' {
             let root = PathBuf::from(format!("{c}:\\"));

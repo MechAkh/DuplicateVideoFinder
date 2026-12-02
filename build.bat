@@ -1,5 +1,5 @@
 @echo off
-rem Builds dist\DuplicateVideoFinderV2.exe (release). Returns at once when stdin is nul:
+rem Builds dist\DuplicateVideoFinder.exe (release). Returns at once when stdin is nul:
 rem   cmd /s /c ""<repo>\build.bat" < nul > "<log>" 2>&1"
 setlocal
 cd /d "%~dp0"
@@ -9,13 +9,13 @@ set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" goto :failed
 
 if not exist "dist" mkdir "dist"
-copy /y "target\release\DuplicateVideoFinderV2.exe" "dist\DuplicateVideoFinderV2.exe" >nul
+copy /y "target\release\DuplicateVideoFinder.exe" "dist\DuplicateVideoFinder.exe" >nul
 if errorlevel 1 (
     echo error: cannot copy the exe to dist\
     set "RC=1"
     goto :failed
 )
-for %%F in ("dist\DuplicateVideoFinderV2.exe") do (
+for %%F in ("dist\DuplicateVideoFinder.exe") do (
     echo built: %%~fF
     echo size:  %%~zF bytes
 )

@@ -291,7 +291,7 @@ pub fn parse_sort(s: &str) -> SortKey {
 }
 
 /// A hint for `<video>`: the container and the codecs are ones WebView2 plays.
-/// HEVC is left out: WebView2 plays it only with the Store extension (see the T8 report).
+/// HEVC is left out: WebView2 plays it only with the Store extension.
 pub fn playable(container: &str, video_codec: &str, audio_codec: Option<&str>) -> bool {
     let container_ok = matches!(container, "mp4" | "m4v" | "mov" | "webm");
     let video_ok = matches!(video_codec, "h264" | "vp8" | "vp9" | "av1");

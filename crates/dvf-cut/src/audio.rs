@@ -1,5 +1,5 @@
 //! The audio fingerprint: ffmpeg decodes mono s16le at 11025 Hz, and the PCM goes straight
-//! into a Chromaprint fingerprinter, chunk by chunk (spec §6.6 step 1).
+//! into a Chromaprint fingerprinter, chunk by chunk.
 
 use std::ffi::OsString;
 use std::path::Path;

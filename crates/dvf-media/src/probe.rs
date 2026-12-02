@@ -1,4 +1,4 @@
-//! ffprobe: duration, video stream, rotation, audio (spec §6.3).
+//! ffprobe: duration, video stream, rotation, audio.
 //!
 //! The duration ladder: the video stream duration, then the stream `DURATION` tag (MKV,
 //! `HH:MM:SS.nnnnnnnnn`), then the format duration, then a scan of the video packets (slow,
@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::FfmpegTools;
 use crate::runner;
 
-/// The probe timeout (spec §6.10). The packet scan gets its own budget of the same size.
+/// The probe timeout. The packet scan gets its own budget of the same size.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Probes `path`. No video stream gives `NoVideo`; no usable duration gives `NoDuration`;

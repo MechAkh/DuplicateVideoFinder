@@ -1,6 +1,6 @@
 //! The Recycle Bin pre-check: refuse a file the shell would delete
 //! permanently although `PreDeleteItem` says "recycle". Ported from the
-//! image finder (`DuplicateImageFinderV2\shell\src\binlimit.rs`).
+//! image finder (Duplicate Image Finder, `shell\src\binlimit.rs`).
 //!
 //! The image finder's probe (`probe\shell_recycle.rs`, case 7) showed that a
 //! file larger than the bin's maximum size

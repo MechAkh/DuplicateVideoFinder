@@ -1,4 +1,4 @@
-//! The probe bench for `extract_gray` (plan Task 2 Step 1; results in `docs\probes.md`).
+//! The probe bench for `extract_gray` (results in `docs\probes.md`).
 //!
 //! `cargo run --release -p dvf-media --features testclips --example extract_bench [-- <dir>]`
 //! Run it through the window guard. The large files go to `%TEMP%\dvf-probe` (or `<dir>`).

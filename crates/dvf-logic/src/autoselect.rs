@@ -1,4 +1,4 @@
-//! Auto-select: which member of a group to keep (spec §6.8, app family spec §3.7).
+//! Auto-select: which member of a group to keep.
 
 use std::path::Path;
 
@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn keeper_each_rule() {
         // Each field has its maximum and its minimum at a different index. The expected
-        // keepers are those of the old criteria (spec 3.7 table), in the same order.
+        // keepers are those of the old criteria, in the same order.
         let m = vec![
             k(500, 100, 30.0, 1000.0, 9), // 0
             k(900, 50, 10.0, 3000.0, 1),  // 1

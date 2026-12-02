@@ -1,4 +1,4 @@
-//! Whole-copy similarity of two visual fingerprints (spec §6.5).
+//! Whole-copy similarity of two visual fingerprints.
 
 use dvf_model::{Sample, VisualFp};
 
@@ -69,13 +69,14 @@ mod tests {
     #[test]
     fn similarity_skips_missing_and_flat_positions() {
         // b has every position; a lacks slot 3. If a's later hashes were shifted one slot
-        // earlier (v1 bug B1), every later position would mismatch.
+        // earlier (bug B1 of the earlier Python version, retired), every later position
+        // would mismatch.
         let b: Vec<_> = (0..SAMPLE_COUNT).map(|i| s(h(i), h(i + 100))).collect();
         let mut a = b.clone();
         a[3] = None;
         assert_eq!(similarity(&fp(a.clone()), &fp(b.clone())), Some(100.0));
 
-        // The shifted form, as v1 built it, does not match.
+        // The shifted form, as the Python version built it, does not match.
         let mut shifted: Vec<_> = b
             .iter()
             .enumerate()

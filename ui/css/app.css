@@ -1,4 +1,4 @@
-/* Duplicate Video Finder V2. Layout numbers marked "=layout.js" must match js/layout.js. */
+/* Duplicate Video Finder. Layout numbers marked "=layout.js" must match js/layout.js. */
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }

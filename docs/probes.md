@@ -1,8 +1,8 @@
 # Probes
 
-## Task 2: frame extraction for the visual fingerprint (2026-11-20)
+## Frame extraction for the visual fingerprint (2026-11-20)
 
-Bench: `crates\dvf-media\examples\extract_bench.rs`, run through the window guard.
+Bench: `crates\dvf-media\examples\extract_bench.rs` (it opens no window).
 Machine: 16 logical cores, ffmpeg 8.0.1 essentials (static). Each file is sampled at
 `sample_times(duration)` (16 times) and each sample is scaled to 128×128 grey.
 
@@ -65,7 +65,7 @@ ffmpeg -hide_banner -nostdin -v error
   missing sample stays at its own index.
 - Software decode. `d3d11va` was slower at both sizes (the frames go back to system
   memory, and the upload/download costs more than the decode of one frame per GOP).
-- No `-skip_frame noref` (the plan's "nonref" is spelled `noref`). It is 20–40 % faster,
+- No `-skip_frame noref` (spelled `noref`, not "nonref"). It is 20–40 % faster,
   but it picks a different frame for about half of the samples, and which frame it picks
   depends on the encoder's reference structure: a re-encode doubled the 1080p distance
   (0.19 → 0.50 dHash). The frame choice must depend on the time only.
@@ -76,7 +76,7 @@ ffmpeg -hide_banner -nostdin -v error
 - Scaling: `flags=area` to 128×128 in ffmpeg, full range grey; the crop, the 9×8 dHash and
   the 32×32 DCT pHash are computed in Rust from the 128×128 frame.
 
-### Decode cost per file (default strategy, 5 runs, other agents busy on the PC)
+### Decode cost per file (default strategy, 5 runs, other loads busy on the machine)
 
 | File | Time (s) |
 |---|---|
@@ -88,17 +88,17 @@ ffmpeg -hide_banner -nostdin -v error
 - AVI has no pts: a `-c copy` remux into AVI shows every frame 2 frames late (the
   B-frame delay). With smooth content the distance stays small (2.69 / 3.12 bits on the
   test clips); with content that changes each frame it was 4.4 / 4.9.
-- 4K HEVC, eight at once: the spec's sampling timeout (20 + 3 × 16 = 68 s) was too short
-  (about 70 s each, many timeouts). Fix round 1: the timeout scales with the frame size,
+- 4K HEVC, eight at once: the first sampling timeout (20 + 3 × 16 = 68 s) was too short
+  (about 70 s each, many timeouts). The fix: the timeout scales with the frame size,
   `(20 + 3 × samples) s × clamp(pixels / (1920×1080), 1, 8)` (272 s for 2160p), and the
   memory bound below removed the paging. Eight 4K files at once now finish with no
   timeout.
 
-## Task 2, fix round 1: memory of one extraction (2026-11-20)
+## Frame extraction: memory of one extraction (2026-11-20)
 
-Measured with `memprobe.py` (scratchpad, not in the repo): the same ffmpeg command line as
+Measured with a throwaway script (not in the repo): the same ffmpeg command line as
 `extract.rs`, `GetProcessMemoryInfo` of each ffmpeg after it exits. Peak private bytes
-(peak working set within 5 %). PC: 16 logical cores, 23.7 GB RAM. "Batch" = `-ss` inputs
+(peak working set within 5 %). Machine: 16 logical cores, 23.7 GB RAM. "Batch" = `-ss` inputs
 per process; a batched extraction runs its processes one after the other.
 
 | File | Threads | Batch | Time (s) | Peak private, one process (MB) | 8 at once: sum (MB) |
@@ -120,7 +120,7 @@ threads: about `pixels × (20 + 4 × threads)` bytes per input (auto threads = c
 at most 16). One 4K extraction peaked at 9.1 GB, above the 1.5 GB limit, so it is bounded:
 
 - `inputs_per_process(pixels, threads, cores)` = `1.5 GiB / (pixels × (20 + 4 × threads))`,
-  clamped to 1..16; the 16 inputs go into equal batches of at most that size. On this PC:
+  clamped to 1..16; the 16 inputs go into equal batches of at most that size. On the test machine:
   2160p auto threads → 2 per process (8 processes), 1080p → 8 (2 processes), 720p and
   smaller → 16 (1 process); with 8 extractions at once (2 threads each) 2160p → 6
   (3 processes), 1080p → 16.

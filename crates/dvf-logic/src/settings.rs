@@ -1,4 +1,4 @@
-//! `settings.json`: parsed field by field, written atomically (spec §6.12).
+//! `settings.json`: parsed field by field, written atomically.
 
 use std::fs::{self, File};
 use std::io::{self, Write};

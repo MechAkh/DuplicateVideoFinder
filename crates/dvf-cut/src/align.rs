@@ -1,5 +1,5 @@
 //! Alignment of a candidate pair: refine the offset, find the matched span, and accept or
-//! reject the pair (spec §6.6 step 3).
+//! reject the pair.
 
 use dvf_logic::duration_tolerance;
 use dvf_model::{AudioFp, CutInfo};

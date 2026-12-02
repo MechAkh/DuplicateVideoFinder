@@ -36,13 +36,16 @@ impl Paths {
     }
 }
 
-/// The data folder: `DVF_DATA_DIR` when it is set (tests and the smoke test), else
-/// `%LOCALAPPDATA%\DuplicateVideoFinderV2`.
-pub fn default_data_dir() -> PathBuf {
+/// The data folder: `DVF_DATA_DIR` when it is set (tests and test runs), else
+/// `%LOCALAPPDATA%\DuplicateVideoFinder`, after the start-up migration of
+/// [`crate::migrate`]. Call it once, before anything opens a file in the folder and before
+/// the WebView starts.
+pub fn prepare_data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("DVF_DATA_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
     }
-    let base = std::env::var_os("LOCALAPPDATA")
+    let local = std::env::var_os("LOCALAPPDATA")
+        .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
             std::env::current_exe()
@@ -50,7 +53,10 @@ pub fn default_data_dir() -> PathBuf {
                 .and_then(|p| p.parent().map(Path::to_path_buf))
         })
         .unwrap_or_else(std::env::temp_dir);
-    base.join("DuplicateVideoFinderV2")
+    let roaming = std::env::var_os("APPDATA")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from);
+    crate::migrate::run(&local, roaming.as_deref())
 }
 
 /// The running scan.

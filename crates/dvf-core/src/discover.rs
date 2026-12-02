@@ -1,4 +1,4 @@
-//! Discovery: the video files under the chosen folders (spec §6.1).
+//! Discovery: the video files under the chosen folders.
 
 use std::collections::HashSet;
 use std::fs;

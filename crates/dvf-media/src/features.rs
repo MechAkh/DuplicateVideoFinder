@@ -1,4 +1,4 @@
-//! The per-sample features (spec §6.4): black-bar crop, flat-frame test, dHash and pHash.
+//! The per-sample features: black-bar crop, flat-frame test, dHash and pHash.
 //!
 //! Bit order (fixed; part of `FP_VERSION` 1):
 //! - dHash: bit `r * 8 + c` (r = row 0..8 from the top, c = column 0..8 from the left) is 1

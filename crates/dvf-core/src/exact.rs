@@ -1,4 +1,4 @@
-//! Exact copies: the quick and the full BLAKE3 (spec §6.2).
+//! Exact copies: the quick and the full BLAKE3.
 
 use std::collections::HashMap;
 use std::fs::File;

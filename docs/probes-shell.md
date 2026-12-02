@@ -1,11 +1,10 @@
-# Probes: Recycle Bin delete and restore (dvf-shell, T4)
+# Probes: Recycle Bin delete and restore (dvf-shell)
 
 Date: 2026-11-20. Windows 11 Home 10.0.26300, Rust 1.100, `windows` 0.62.2,
 `trash` 5.4.0 (probe only). All files were temp files in a new folder under
 `%TEMP%`. The `subst` drive (`Y:`, free before the probe) pointed at a temp
 folder and was removed afterwards. No system setting was changed, and the
-Recycle Bin was not emptied. No dialog appeared in any run (all runs went
-through `window_guard.py`, exit 0).
+Recycle Bin was not emptied. No dialog or window appeared in any run.
 
 ## 1. IFileOperation on C:
 
@@ -49,12 +48,13 @@ is not needed (one file per operation, see 2).
   operation, `C:\c2` (a normal C: file) also got `0x202`.
 - Consequence for the code: each file gets its own `IFileOperation`.
 
-## 3. B5: the v1 flags — PROVEN
+## 3. B5: the Send2Trash flags — PROVEN
 
 `SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT)`
 on a temp file on the subst drive returned 0, `fAnyOperationsAborted` = false,
 and the file was gone and **not** in the Recycle Bin: it was deleted
-permanently, with no prompt. This is the v1 (Send2Trash) behaviour of bug B5.
+permanently, with no prompt. This is the Send2Trash behaviour of bug B5 of the
+earlier Python version (retired).
 
 `trash::delete` (5.4.0) uses `FOF_NO_UI | FOF_ALLOWUNDO | FOF_WANTNUKEWARNING`
 with no flag check. On the subst drive it recycled the file only because it
@@ -86,14 +86,14 @@ it for deleting.
   properties to check, so dvf-shell uses the enumerated item.
 - After every restore (both methods, and also Explorer's own "undelete" verb)
   the `$I…` metadata file stays in `C:\$Recycle.Bin\<SID>\`. The Bin does not
-  list it. The user's Bin already held many such orphans from earlier
+  list it. The test machine's Bin already held many such orphans from earlier
   restores, so this is normal Windows behaviour; they go when the Bin is
   emptied. dvf-shell does not touch them.
 
 ## 5. A file too big for the Recycle Bin
 
 This repo did not re-run this probe. The finding comes from the image
-finder's probe (`..\DuplicateImageFinderV2`, `probe\shell_recycle.rs`,
+finder's probe (Duplicate Image Finder, `probe\shell_recycle.rs`,
 case 7): a file larger than the bin's maximum size gets
 `TSF_DELETE_RECYCLE_IF_POSSIBLE` in `PreDeleteItem`, so it passes the flag
 test, and is then deleted permanently, with no prompt.
@@ -109,7 +109,7 @@ under `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\
 | The file is 90 % or more of `MaxCapacity` | "too big for the Recycle Bin (<size> MB, the bin holds <max> MB)" |
 | The bin size cannot be read (a UNC path, no key, no value): the limit is 1 GiB | "too big for the Recycle Bin (<size> MB; the bin size cannot be read, so the limit is 1024 MB)" |
 
-- The check was not tested with a real too-big file on this PC.
+- This repo did not test the check with a real too-big file.
 - Unit tests in `binlimit.rs` pin the decision: `ninety_percent_edge`,
   `refuses_at_exactly_90_percent`, `no_config_means_one_gib`,
   `missing_volume_key_uses_1_gib_fallback`,

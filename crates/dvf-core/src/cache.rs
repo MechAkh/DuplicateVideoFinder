@@ -1,4 +1,4 @@
-//! The fingerprint cache (spec §6.9): SQLite, WAL, one writer.
+//! The fingerprint cache: SQLite, WAL, one writer.
 //!
 //! Every SQLite failure is logged at debug level and becomes a no-op: a broken cache only
 //! removes the speed-up, it never stops a scan.

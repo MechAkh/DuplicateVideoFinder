@@ -30,7 +30,7 @@ const TIMEOUT_BASE_PIXELS: f64 = 2_073_600.0;
 /// The largest growth factor of the sampling timeout.
 const TIMEOUT_MAX_FACTOR: f64 = 8.0;
 
-/// The sampling timeout: 20 s + 3 s per sample (spec §6.10), times the frame size in units
+/// The sampling timeout: 20 s + 3 s per sample, times the frame size in units
 /// of 1920×1080, clamped to 1..8 (`pixels` = display width × height; 0 = unknown = 1).
 pub fn sampling_timeout(samples: usize, pixels: u64) -> Duration {
     let base = (20 + 3 * samples as u64) as f64;
@@ -47,7 +47,7 @@ pub struct Strategy {
     pub multi_input: bool,
     /// Per-sample processes run this many at a time (per-sample form only).
     pub parallel: usize,
-    /// `-skip_frame noref` on each input (the plan calls it "nonref"; ffmpeg spells the value `noref`).
+    /// `-skip_frame noref` on each input (ffmpeg spells the value `noref`, not "nonref").
     pub skip_nonref: bool,
     /// `-hwaccel <name>` on each input.
     pub hwaccel: Option<String>,

@@ -1,4 +1,4 @@
-//! The duration prefilter: which pairs are worth a visual comparison (spec §6.5).
+//! The duration prefilter: which pairs are worth a visual comparison.
 
 /// The largest duration difference, in seconds, that still makes a candidate pair:
 /// 1 s plus 1 % of the shorter duration.

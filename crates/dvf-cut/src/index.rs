@@ -1,5 +1,5 @@
 //! The candidate pairs: an inverted index of the fingerprint items, with votes per file pair
-//! and offset bin (spec §6.6 step 2).
+//! and offset bin.
 
 use std::collections::HashMap;
 

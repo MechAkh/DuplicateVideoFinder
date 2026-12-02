@@ -4,6 +4,7 @@
 pub mod api;
 pub mod commands;
 pub mod crash;
+pub mod migrate;
 pub mod protocols;
 pub mod state;
 pub mod thumbs;
@@ -18,7 +19,7 @@ use tauri::http::header;
 use tauri::{Manager, RunEvent, WebviewWindowBuilder};
 use tauri_plugin_window_state::{StateFlags, WindowExt};
 
-use crate::state::{AppState, Paths, Shared, default_data_dir};
+use crate::state::{AppState, Paths, Shared, prepare_data_dir};
 
 /// The window state that is saved: the size, the position and the maximised state.
 fn window_flags() -> StateFlags {
@@ -26,14 +27,16 @@ fn window_flags() -> StateFlags {
 }
 
 /// Whether a second start hands over to the running copy. Off when `DVF_DATA_DIR` is set
-/// (not empty), so that the tests and the smoke test can run beside the user's copy.
+/// (not empty), so that the tests and a test run can run beside the user's copy.
 pub fn single_instance_enabled(dvf_data_dir: Option<&OsStr>) -> bool {
     dvf_data_dir.is_none_or(|d| d.is_empty())
 }
 
 /// Starts the app: the data folder, the settings, ffmpeg, the protocols and the window.
 pub fn run() {
-    let paths = Paths::in_dir(&default_data_dir());
+    // First: the data folder migration runs before any file in it is opened and before the
+    // WebView (which keeps its profile in `EBWebView\` of the same folder) starts.
+    let paths = Paths::in_dir(&prepare_data_dir());
     let _ = std::fs::create_dir_all(&paths.data_dir);
     crash::install(paths.data_dir.join("crash.log"));
     let state: Shared = Arc::new(AppState::load(paths.clone()));

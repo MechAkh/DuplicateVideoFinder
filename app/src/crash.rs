@@ -1,7 +1,7 @@
 //! The panic hook: the release exe has no console, so every panic is
 //! appended to `crash.log` in the data folder as well.
 //!
-//! Ported from DuplicateImageFinderV2 (`app\src\crash.rs`). A panic that a
+//! Ported from Duplicate Image Finder (`app\src\crash.rs`). A panic that a
 //! worker catches also passes through the hook, so a line here is not always
 //! a crash. The log stops growing at [`MAX_LOG_BYTES`].
 

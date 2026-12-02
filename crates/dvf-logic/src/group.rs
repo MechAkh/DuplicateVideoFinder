@@ -1,4 +1,4 @@
-//! Star groups from the match edges (spec §6.7).
+//! Star groups from the match edges.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;

@@ -1,8 +1,8 @@
 # UI ↔ backend contract (Tauri 2)
 
-This file is the single source of truth for `ui\` (built by the ui-designer)
-and for `app\` (the Tauri shell, built by the coder). Change it only through
-the main agent.
+This file is the single source of truth for `ui\` and for `app\` (the Tauri
+shell). Change the contract here first, then the shell and `ui\js\mock.js`
+together.
 
 ## Conventions
 

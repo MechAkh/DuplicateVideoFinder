@@ -1,4 +1,4 @@
-//! The visual check of an aligned pair (spec §6.6 step 4): frames of the shorter file at t and
+//! The visual check of an aligned pair: frames of the shorter file at t and
 //! of the longer file at t + offset, compared with the whole-copy similarity.
 
 use dvf_logic::similarity_of;

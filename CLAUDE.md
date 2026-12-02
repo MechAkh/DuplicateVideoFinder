@@ -2,14 +2,10 @@
 
 This file gives guidance to Claude Code when it works on this repository.
 
-This repo is Duplicate Video Finder 2.1.0: a Rust rewrite of v1
-(`../DuplicateVideoFinder`, Python + tkinter). It is a Cargo workspace with a
-GUI-free engine split into crates, a Tauri 2 shell (`app\`), and a plain
-HTML/CSS/JS UI (`ui\`, no framework, no npm) in WebView2. The output is one
-file, `dist\DuplicateVideoFinderV2.exe`. The conventions and machine facts
-shared with the sibling projects are in the parent note
-[`../CLAUDE.md`](../CLAUDE.md). This file covers only what is specific to
-this repo.
+This repo is Duplicate Video Finder 2.1.0, a Windows desktop app in Rust. It
+is a Cargo workspace with a GUI-free engine split into crates, a Tauri 2 shell
+(`app\`), and a plain HTML/CSS/JS UI (`ui\`, no framework, no npm) in
+WebView2. The output is one file, `dist\DuplicateVideoFinder.exe`.
 
 ## Commands
 
@@ -19,16 +15,16 @@ and the Visual Studio C++ build tools. No Node, no npm, no tauri-cli.
 ```powershell
 # Build the exe: cargo build --release -p dvf-app, then a copy to dist\
 build.bat
-# From an agent's PowerShell call, run build.bat by full path with stdin
-# from nul (the exact line is in ../CLAUDE.md).
+# From a script or another shell, give stdin from nul, so that the `pause`
+# after a failed build returns at once:
+#   cmd /s /c ""<repo>\build.bat" < nul > "<log>" 2>&1"
 
 # The command line tool
 cargo build --release -p dvf-cli
 
 # Tests (need ffmpeg.exe and ffprobe.exe; the integration tests make their
-# clips with ffmpeg in temp folders). An agent always runs them through the
-# window guard:
-py -3 -B $env:USERPROFILE\.claude\tools\window_guard.py -- cargo test --workspace
+# clips with ffmpeg in temp folders). No test opens a window.
+cargo test --workspace
 
 # Timing tests (#[ignore]d)
 cargo test --release -p dvf-logic -p dvf-core -- --ignored --nocapture
@@ -62,7 +58,7 @@ The workspace `Cargo.toml` is at the root (resolver 3).
 | `crates\dvf-core` | The scan pipeline, the SQLite cache, volume classes and concurrency, and the `Session` (results, auto-select, recycle bookkeeping). |
 | `crates\dvf-shell` | Windows shell: Recycle Bin through `IFileOperation`, with restore; the Recycle Bin size pre-check (`binlimit.rs`); open; `explorer.exe /select,"<path>"` (the string is built and pinned by a test). |
 | `crates\dvf-cli` | The command line (`dvf-cli scan`, `dvf-cli fingerprint`). It never deletes. |
-| `app` | Package `dvf-app`, binary `DuplicateVideoFinderV2`: the Tauri 2 shell. Commands (`docs\api.md`), the `media://` and `thumb://` protocols, the thumbnail service, the recycle guard, the undo stack (`state.rs`), the crash log (`crash.rs`), and the single-instance plugin (`tauri-plugin-single-instance` pinned `=2.5.5`, registered first, off when `DVF_DATA_DIR` is set). |
+| `app` | Package `dvf-app`, binary `DuplicateVideoFinder`: the Tauri 2 shell. Commands (`docs\api.md`), the `media://` and `thumb://` protocols, the thumbnail service, the recycle guard, the undo stack (`state.rs`), the crash log (`crash.rs`), the data folder migration (`migrate.rs`), and the single-instance plugin (`tauri-plugin-single-instance` pinned `=2.5.5`, registered first, off when `DVF_DATA_DIR` is set). |
 | `ui\` | HTML/CSS/JS. `ui\js\mock.js` lets the UI run in a browser without Rust. |
 | `tools\icongen` | Renders `ui\assets\icon.svg` into `app\icons\icon.ico`. |
 
@@ -111,11 +107,26 @@ Concurrency:
   4 MiB per response.
 - Both protocols serve only ids of the current results. Any other id gets a
   403, and so does a recycled id until Undo puts it back.
-- The data folder is `%LOCALAPPDATA%\DuplicateVideoFinderV2`
-  (`settings.json`, `cache.sqlite`, `thumbs\`, `window-state.json`,
-  `crash.log`).
-  `DVF_DATA_DIR` replaces it; the tests and the smoke test use it. The folder
+- The data folder is `%LOCALAPPDATA%\DuplicateVideoFinder` (`settings.json`,
+  `cache.sqlite`, `thumbs\`, `window-state.json`, `crash.log`, the marker
+  `app-data.json`). The Tauri `identifier` is the same name, so WebView2 keeps
+  its profile in `EBWebView\` of the same folder, and the window-state plugin
+  creates an empty `%APPDATA%\DuplicateVideoFinder` (the file itself is
+  written to the data folder). `DVF_DATA_DIR` replaces the data folder; the
+  tests and manual test runs use it, and then no migration runs. The folder
   list is never saved.
+- **The data folder migration runs first in `run()`**, before any file in
+  the folder is opened and before the WebView starts (`app\src\migrate.rs`;
+  `plan` is pure and tested, `apply` is best effort and never stops the app):
+  1. a `DuplicateVideoFinder` folder without `app-data.json` holds data of
+     the earlier Python version (retired, another file format): it is
+     renamed to `DuplicateVideoFinder.python-backup` (`-2`, `-3`, …), never
+     deleted; if that rename fails, nothing else is done;
+  2. `%LOCALAPPDATA%\DuplicateVideoFinderV2` (the folder of the builds up to
+     2.1.0) is renamed to `DuplicateVideoFinder` when that name is free; if
+     it fails, the app starts with fresh data;
+  3. the folder is created and the marker written if it is missing;
+  4. an empty `%APPDATA%\DuplicateVideoFinderV2` is removed.
 
 ## Rules and traps specific to this repo
 
@@ -129,15 +140,16 @@ Concurrency:
   - the duration-window candidate pairs against all pairs;
   - the regroup.
 - **No windows from child processes.** Every child process uses
-  `CREATE_NO_WINDOW` and goes into the kill-on-close Job Object. Tests must
-  never open a window.
+  `CREATE_NO_WINDOW` and goes into the kill-on-close Job Object. A test or
+  probe must not open a window; a manual run of the app is up to the
+  developer.
 - **Ids are in path order:** `videos[i].id == i`. Code that indexes the
   videos relies on this.
 - **The Recycle Bin path never deletes permanently by itself.** `dvf-shell`
   runs one `IFileOperation` per file and cancels any item that would not go
   to the Recycle Bin (`docs\probes-shell.md` shows why one operation per file is
   needed). Do not replace it with the `trash` crate or with Send2Trash-style
-  flags: both can delete permanently (v1 bug B5). Before the operation, the
+  flags: both can delete permanently (bug B5 of the Python version). Before the operation, the
   bin size pre-check (`binlimit.rs`) refuses a file when the bin is turned
   off (`NukeOnDelete`) or the file is too big for it. Keep both checks: a
   file too big for the bin passes the `PreDeleteItem` flag test and is then
@@ -161,7 +173,7 @@ Concurrency:
   `thumb://` serve a path or an id outside the current results.
 - **`ui\js\mock.js` must follow `docs\api.md`.** Change the contract first,
   then the shell and the mock together.
-- **The Min match minimum is 60** (the design spec said 50). It lives in four
+- **The Min match minimum is 60** (an early design said 50). It lives in four
   places: `THRESHOLD_MIN` in `crates\dvf-logic\src\settings.rs`, the UI
   slider, `mock.js` and the CLI. Change them together. The edges are still
   kept from 50, so the slider can move without a rescan.
@@ -176,7 +188,8 @@ accent, the name, the icon glyph and the media-specific parts differ. A UI
 change in one app is ported to the other in the same piece of work, or
 recorded as a known difference in both CLAUDE.md files.
 
-- The sibling is `..\DuplicateImageFinderV2` (teal accent). Its `ui\` is a
+- The sibling is Duplicate Image Finder (teal accent; `..\DuplicateImageFinder`
+  when both repos are cloned side by side). Its `ui\` is a
   port of this one, with its own adapter in `ui\js\api.js` over its own
   `docs\IPC.md`.
 - Identical in both apps today: `ui\js\state.js`, `format.js`,
@@ -217,7 +230,4 @@ recorded as a known difference in both CLAUDE.md files.
 | `docs\api.md` | The UI to Rust contract: types, commands, events, the `thumb://` and `media://` protocols, drag and drop. |
 | `docs\probes.md` | Frame extraction: the strategies measured, the chosen ffmpeg command, the memory bound and the timings. |
 | `docs\probes-cut.md` | Cut copies: Chromaprint match rates, `VOTE_MIN` and the other constants, cost, the index memory, the same-audio visual check. |
-| `docs\probes-shell.md` | Recycle Bin delete and restore with `IFileOperation`, the subst-drive case, the proof of v1 bug B5, the too-big file and the bin size pre-check. |
-| `docs\superpowers\specs\2026-11-20-duplicate-video-finder-v2-design.md` | The design: method, pipeline, v1 bug list. Some numbers changed during the build; the code and the probe docs win. |
-| `docs\superpowers\specs\2026-11-20-app-family-design.md` | The app family design: what the video and the image finder share. |
-| `docs\superpowers\plans\2026-11-20-app-family.md` | The plan for the app family work. |
+| `docs\probes-shell.md` | Recycle Bin delete and restore with `IFileOperation`, the subst-drive case, the proof of bug B5, the too-big file and the bin size pre-check. |

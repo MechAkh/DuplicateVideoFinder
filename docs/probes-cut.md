@@ -1,8 +1,8 @@
-# Cut-copy probes (dvf-cut, Task 7)
+# Cut-copy probes (dvf-cut)
 
 Date: 2026-11-20. ffmpeg 8.0.1, rusty-chromaprint 0.3.0 (`Configuration::default()` =
 `preset_test2`), Rust 1.100 release build. Program:
-`cargo run -p dvf-cut --example probe_cut --release` (through the window guard). The clips are
+`cargo run -p dvf-cut --example probe_cut --release` (it opens no window). The clips are
 made by `crates/dvf-cut/tests/support/mod.rs` under `%TEMP%\dvf-testclips\cut-v1\`.
 
 ## The test audio
@@ -79,9 +79,9 @@ The fingerprint itself is lost in the noise of the decode: about **0.06 s per mi
 audio**, so the 30-min cap costs about 2 s per file (more for a heavy video container, since
 ffmpeg still demuxes it). A fingerprint is 8 items/s × 4 bytes = about 1.9 KB per minute.
 
-## Fix round 1
+## Fixes after the first measurements
 
-### F1: the coverage is measured in item time
+### The coverage is measured in item time
 
 - The matched span counts items, and the items of a file end about 2.71 s before its decoded
   audio (90.00 s of PCM gives 705 items = 87.29 s). The first version compared the item span
@@ -95,7 +95,7 @@ ffmpeg still demuxes it). A fingerprint is 8 items/s × 4 bytes = about 1.9 KB p
   `short_copy_coverage_counts_items` accepts an 18 s copy (it failed before the fix) and
   rejects a 16 s copy (13.3 s of items).
 
-### F3: the index memory
+### The index memory
 
 - The first index was a `HashMap<u32, Vec<(file, pos)>>` plus a `HashMap<u32, usize>` count.
   Almost every key is unique (703 distinct items of 705), so each posting cost about 140 bytes.

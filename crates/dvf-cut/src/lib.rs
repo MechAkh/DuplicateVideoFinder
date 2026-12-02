@@ -1,4 +1,4 @@
-//! The audio fingerprint, the inverted index, alignment and the visual check (spec §6.6).
+//! The audio fingerprint, the inverted index, alignment and the visual check.
 //!
 //! Finds cut copies: a video that is a trimmed or truncated part of a longer one. The
 //! soundtrack gives the candidate pairs and their offset; a visual check at that offset

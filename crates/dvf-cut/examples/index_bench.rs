@@ -46,7 +46,7 @@ impl Rng {
     }
 }
 
-/// The index of the first T7 version: a HashMap of Vecs plus a count map.
+/// The index of the first version: a HashMap of Vecs plus a count map.
 fn old_candidates(fps: &[(u32, &AudioFp)]) -> Vec<Candidate> {
     let mut usable: Vec<Vec<bool>> = fps
         .iter()

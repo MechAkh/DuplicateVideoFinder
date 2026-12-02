@@ -1,4 +1,4 @@
-//! The visual fingerprint (spec §6.4).
+//! The visual fingerprint.
 
 use std::path::Path;
 
