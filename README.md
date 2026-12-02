@@ -26,11 +26,11 @@ Windows 10/11 x64 · version 2.1.0 · MIT licence
 
 ## Download and run
 
-No prebuilt release is published yet. When one is, the exe will be on the
-[Releases page](https://github.com/MechAkh/DuplicateVideoFinder/releases).
-Until then, [build](#build-from-source) `DuplicateVideoFinder.exe` (about
-14 MB) yourself. It is one file with no installer: put it anywhere and
-double-click it.
+Download `DuplicateVideoFinder.exe` (about 14 MB) from the
+[latest release](https://github.com/MechAkh/DuplicateVideoFinder/releases/latest),
+or [build](#build-from-source) it yourself. It is one file with no
+installer: put it anywhere and double-click it. The exe is unsigned, so
+SmartScreen may warn about an unknown publisher.
 
 The app needs two things that it does not bring with it:
 
